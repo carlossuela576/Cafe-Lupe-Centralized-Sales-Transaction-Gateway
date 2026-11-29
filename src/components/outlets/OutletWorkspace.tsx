@@ -8,7 +8,13 @@ import {
   PaymentArrangement,
   VoidRequest,
 } from '../../types';
-import { store, TIMED_OUTLET_SLUGS, calculateDiscountBreakdown } from '../../db/store';
+import {
+  store,
+  TIMED_OUTLET_SLUGS,
+  SPACE_MANAGED_OUTLETS,
+  isUpfrontTimedOutlet,
+  calculateDiscountBreakdown,
+} from '../../db/store';
 import { SidebarShell, SidebarNavItem } from '../common/SidebarShell';
 import { StatTile } from '../common/StatTile';
 import { StatusChip } from '../common/StatusChip';
@@ -18,6 +24,8 @@ import { QrPhModal } from '../common/QrPhModal';
 import { ReceiptModal } from '../common/ReceiptModal';
 import { TransactionDetailsModal } from '../common/TransactionDetailsModal';
 import { CentralizedCalendar } from '../common/CentralizedCalendar';
+import { SpaceAvailabilityBoard } from '../common/SpaceAvailabilityBoard';
+import { formatTimerEndManila } from '../../utils/timeFormat';
 import {
   InitialDownPaymentCashModal,
   PayBalanceModal,
@@ -28,10 +36,8 @@ import {
   XCircle,
   Plus,
   Search,
-  Edit3,
   QrCode,
   Eye,
-  Lock,
   UtensilsCrossed,
   Bell,
   Timer,
@@ -67,6 +73,14 @@ function formatRemainingCountdown(timerEndsAt: string | null | undefined, nowMs:
   return { label: `${pad(hrs)}:${pad(mins)}:${pad(secs)}`, isExpired: false };
 }
 
+function formatSignedPhp(amount: number): string {
+  const abs = Math.abs(amount).toLocaleString('en-PH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return amount < 0 ? `-₱${abs}` : `₱${abs}`;
+}
+
 export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
   outlet,
   user,
@@ -86,7 +100,9 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | TransactionStatus>('all');
   const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [bannerNotice, setBannerNotice] = useState<{ type: 'info' | 'warn'; text: string } | null>(null);
+  const [bannerNotice, setBannerNotice] = useState<{ type: 'info' | 'warn'; text: string } | null>(
+    null
+  );
 
   // Modals
   const [qrModalTx, setQrModalTx] = useState<MasterTransaction | null>(null);
@@ -94,15 +110,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
   const [payBalanceTx, setPayBalanceTx] = useState<MasterTransaction | null>(null);
   const [extendTx, setExtendTx] = useState<MasterTransaction | null>(null);
   const [extendHours, setExtendHours] = useState<number>(1);
-
   const [receiptTx, setReceiptTx] = useState<{ tx: MasterTransaction; fnb?: any } | null>(null);
-  const [editingTx, setEditingTx] = useState<MasterTransaction | null>(null);
-  const [editAmount, setEditAmount] = useState<number>(0);
-  const [editDiscountApplied, setEditDiscountApplied] = useState<boolean>(false);
-  const [editCustomer, setEditCustomer] = useState<string>('');
-  const [editStatus, setEditStatus] = useState<TransactionStatus>('pending');
-  const [editNote, setEditNote] = useState<string>('');
-  const [editLockError, setEditLockError] = useState<string | null>(null);
 
   const [voidingTx, setVoidingTx] = useState<MasterTransaction | null>(null);
   const [voidReason, setVoidReason] = useState<string>('Customer cancelled');
@@ -110,7 +118,9 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
   const [detailTx, setDetailTx] = useState<MasterTransaction | null>(null);
 
   const isTimedOutlet = TIMED_OUTLET_SLUGS.includes(outlet.slug);
-  const isFrontDeskAdmin = user.role === 'admin';
+  const isSpaceManaged = SPACE_MANAGED_OUTLETS.includes(outlet.slug);
+  const isSuperAdmin = user.role === 'admin';
+  const isFrontDeskUser = user.role === 'frontdesk';
 
   const loadData = () => {
     setTransactions(store.getTransactions(outlet.slug));
@@ -146,7 +156,6 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
     0
   );
 
-  // Expired countdown timers requiring unavoidable blocking acknowledgement (exclude stopped timers)
   const expiredTimedTxs = transactions.filter(
     (t) =>
       t.timerEndsAt &&
@@ -183,15 +192,25 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
     const created = store.getTransactionById(newTxId);
     if (!created) return;
 
+    if (arrangement === 'Pay Later' || outlet.slug === 'events') {
+      showNotice(
+        'info',
+        `${created.transactionID} saved as Pending (${outlet.slug === 'events' ? 'Event Contract' : 'Pay Later'}).`
+      );
+      return;
+    }
+
     if (channel === 'QRPh' && created.transactionStatus === 'pending') {
       setQrModalTx(created);
     } else if (
-      arrangement === 'Down Payment' &&
       channel === 'Cash' &&
       created.transactionStatus === 'pending' &&
-      created.amountPaid === 0
+      created.amountPaid === 0 &&
+      (arrangement === 'Down Payment' || isUpfrontTimedOutlet(outlet.slug))
     ) {
       setInitialCashDownTx(created);
+    } else {
+      showNotice('info', `${created.transactionID} saved successfully.`);
     }
   };
 
@@ -211,82 +230,22 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
     setExtendTx(null);
   };
 
-  const handleStartEdit = (tx: MasterTransaction) => {
-    if (!isFrontDeskAdmin) {
-      const lockRes = store.acquireLock(tx.transactionID, user.id, user.name);
-      if (!lockRes.acquired) {
-        setEditLockError(`Locked by ${lockRes.currentLockOwner || 'another clerk'} (NFR6).`);
-        setTimeout(() => setEditLockError(null), 4000);
-        return;
-      }
-    }
-    setEditingTx(tx);
-    setEditAmount(tx.transactionAmount);
-    setEditDiscountApplied(tx.discountApplied);
-    setEditCustomer(tx.customerName);
-    setEditStatus(tx.transactionStatus);
-    setEditNote('');
-  };
-
-  const handleSaveEdit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingTx) return;
-
-    // Front-Desk edits must go to Accountant for approval (Revision 002)
-    if (isFrontDeskAdmin) {
-      if (!editNote.trim()) {
-        setEditLockError('Please enter a short audit note for the Accountant.');
-        return;
-      }
-      const { discount, totalAmount } = calculateDiscountBreakdown(editAmount, editDiscountApplied);
-      store.createEditRequest(
-        editingTx.transactionID,
-        user.id,
-        user.name,
-        {
-          customerName: editCustomer,
-          transactionAmount: editAmount,
-          discount,
-          totalAmount,
-          transactionStatus: editStatus,
-        },
-        editNote.trim(),
-        'admin'
-      );
-      setEditingTx(null);
-      showNotice('info', `Edit request for ${editingTx.transactionID} sent to Accountant for approval.`);
-      return;
-    }
-
-    const res = store.updatePendingTransaction(
-      editingTx.transactionID,
-      {
-        customerName: editCustomer,
-        transactionAmount: editAmount,
-        discountApplied: editDiscountApplied,
-      },
-      user.id
-    );
-    if (res.success) {
-      setEditingTx(null);
-    } else {
-      setEditLockError(res.error || 'Failed to save changes.');
-    }
-  };
-
-  const handleCancelEdit = () => {
-    if (editingTx) {
-      if (!isFrontDeskAdmin) {
-        store.releaseLock(editingTx.transactionID, user.id);
-      }
-      setEditingTx(null);
-    }
-  };
-
   const handleSubmitVoid = (e: React.FormEvent) => {
     e.preventDefault();
     if (!voidingTx || !voidReason) return;
-    store.createVoidRequest(
+
+    if (isSuperAdmin) {
+      const res = store.voidPendingTransaction(voidingTx.transactionID, user.name);
+      if (res.success) {
+        showNotice('info', `Pending transaction ${voidingTx.transactionID} voided by Super-Admin.`);
+      } else {
+        showNotice('warn', res.error || 'Unable to void transaction.');
+      }
+      setVoidingTx(null);
+      return;
+    }
+
+    const res = store.createVoidRequest(
       voidingTx.transactionID,
       user.id,
       user.name,
@@ -295,18 +254,29 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
       voidNote
     );
     setVoidingTx(null);
-    setActiveNav('voids');
+    if (res.success) {
+      showNotice('info', `Void request for ${voidingTx.transactionID} sent for approval.`);
+      setActiveNav('voids');
+    } else {
+      showNotice('warn', res.error || 'Paid transactions cannot be voided.');
+    }
   };
 
   const handleHeaderRequestVoid = () => {
     const target =
-      (selectedTxId && transactions.find((t) => t.transactionID === selectedTxId)) ||
-      transactions.find((t) => t.transactionStatus !== 'void');
-    if (target) {
-      setVoidReason('Customer cancelled');
-      setVoidNote('');
-      setVoidingTx(target);
+      (selectedTxId &&
+        transactions.find(
+          (t) => t.transactionID === selectedTxId && t.transactionStatus === 'pending'
+        )) ||
+      transactions.find((t) => t.transactionStatus === 'pending');
+
+    if (!target) {
+      showNotice('warn', 'Only pending transactions can be voided. Paid records are immutable.');
+      return;
     }
+    setVoidReason('Customer cancelled');
+    setVoidNote('');
+    setVoidingTx(target);
   };
 
   const navItems: SidebarNavItem[] = [
@@ -329,7 +299,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
         title = 'Courts';
         rows = [
           { label: 'Al fresco · Ground', sub: '₱150/pax/hr' },
-          { label: 'Indoor · 2nd floor', sub: 'Paddles ₱100 · Balls ₱50' },
+          { label: 'Indoor · 2nd floor', sub: 'Upfront payment' },
         ];
         break;
       case 'hostel':
@@ -370,14 +340,14 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
       case 'billiards':
         title = 'Places';
         rows = [
-          { label: 'Without Aircon', sub: '₱200 / hour' },
-          { label: 'With Aircon', sub: '₱400 / hour' },
+          { label: 'Without Aircon', sub: '₱200 / hr (Upfront)' },
+          { label: 'With Aircon', sub: '₱400 / hr (Upfront)' },
         ];
         break;
       case 'tabletennis':
         title = 'Tables 1–3';
         rows = [
-          { label: 'Upstairs arena', sub: '₱250 / hour' },
+          { label: 'Upstairs arena', sub: '₱250 / hr (Upfront)' },
           { label: 'Countdown timer', sub: 'Live session tracking' },
         ];
         break;
@@ -389,10 +359,10 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
         ];
         break;
       case 'events':
-        title = 'Upcoming';
+        title = 'Event contracts';
         rows = [
-          { label: 'Pre-Christmas party', sub: 'Grand Terrace' },
-          { label: 'Film / TV shoots', sub: 'Location packages open' },
+          { label: 'Venues', sub: 'KTV1/2/4, Billiards, Spin, Dine-in' },
+          { label: 'PDF contract', sub: 'Instant export ready' },
         ];
         break;
       default:
@@ -417,7 +387,6 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
 
   const renderTransactionTable = (rows: MasterTransaction[], showVoidFilter: boolean) => (
     <div className="bg-white rounded-2xl border border-gray-200/90 overflow-hidden">
-      {/* Header Row */}
       <div className="p-4 sm:px-6 sm:py-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="text-sm font-bold text-[#1A1A1A]">
           {activeNav === 'dashboard' ? 'Recent transactions' : 'All transactions'}
@@ -438,20 +407,22 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
           )}
 
           <div className="inline-flex p-1 bg-gray-100 rounded-xl gap-0.5">
-            {(['all', 'paid', 'pending', ...(showVoidFilter ? ['void'] : [])] as const).map((st) => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setStatusFilter(st as any)}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold capitalize cursor-pointer transition-all ${
-                  statusFilter === st
-                    ? 'bg-white text-[#1A1A1A] shadow-2xs'
-                    : 'text-gray-500 hover:text-[#1A1A1A]'
-                }`}
-              >
-                {st}
-              </button>
-            ))}
+            {(['all', 'paid', 'pending', ...(showVoidFilter ? ['void'] : [])] as const).map(
+              (st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st as any)}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold capitalize cursor-pointer transition-all ${
+                    statusFilter === st
+                      ? 'bg-white text-[#1A1A1A] shadow-2xs'
+                      : 'text-gray-500 hover:text-[#1A1A1A]'
+                  }`}
+                >
+                  {st}
+                </button>
+              )
+            )}
           </div>
         </div>
       </div>
@@ -464,7 +435,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
               <th className="py-3 px-6">ID</th>
               <th className="py-3 px-4">Customer</th>
               <th className="py-3 px-4">Service</th>
-              {isTimedOutlet && <th className="py-3 px-4">Timer</th>}
+              {isTimedOutlet && <th className="py-3 px-4">Timer &amp; End Time</th>}
               <th className="py-3 px-4 text-right">Amount / Balance</th>
               <th className="py-3 px-4 text-center">Status</th>
               <th className="py-3 px-6 text-right">Actions</th>
@@ -481,33 +452,42 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
               rows.map((tx) => {
                 const isSelected = selectedTxId === tx.transactionID;
                 const timerInfo = formatRemainingCountdown(tx.timerEndsAt, nowMs);
-                const hasBalance = tx.balanceDue > 0 || tx.transactionStatus === 'pending';
+                const hasBalance =
+                  (tx.balanceDue > 0 || tx.transactionStatus === 'pending') &&
+                  !(tx.outletSlug === 'events' && tx.totalAmount === 0);
                 const canStopTimer =
                   isTimedOutlet &&
                   Boolean(tx.timerEndsAt) &&
                   !tx.timerStoppedAt &&
                   !timerInfo.isExpired &&
                   tx.transactionStatus !== 'void';
-                const canEdit =
-                  tx.transactionStatus !== 'void' &&
-                  (isFrontDeskAdmin || tx.transactionStatus === 'pending');
+                const canVoidPending = tx.transactionStatus === 'pending' && !tx.isBorrowEntry;
+                const isBorrow = Boolean(tx.isBorrowEntry);
 
                 return (
                   <tr
                     key={tx.transactionID}
                     onClick={() => setSelectedTxId(tx.transactionID)}
                     className={`transition-colors cursor-pointer ${
-                      isSelected ? 'bg-[#FFE27A]/20' : 'hover:bg-gray-50/70'
+                      isBorrow
+                        ? 'bg-red-50/75 hover:bg-red-100/70'
+                        : isSelected
+                        ? 'bg-[#FFE27A]/20'
+                        : 'hover:bg-gray-50/70'
                     }`}
                   >
                     <td className="py-3.5 px-6 font-mono text-gray-500 whitespace-nowrap">
                       {tx.transactionID}
                     </td>
-                    <td className="py-3.5 px-4 font-bold text-[#1A1A1A]">
+                    <td
+                      className={`py-3.5 px-4 font-bold ${
+                        isBorrow ? 'text-red-900' : 'text-[#1A1A1A]'
+                      }`}
+                    >
                       {tx.customerName}
-                      {tx.lockedBy && (
-                        <span className="ml-1.5 inline-flex items-center gap-1 text-[10px] text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
-                          <Lock className="w-2.5 h-2.5" /> Locked
+                      {isBorrow && (
+                        <span className="ml-2 px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-bold">
+                          {tx.isReimbursed ? 'Reimbursed' : 'Borrowed'}
                         </span>
                       )}
                     </td>
@@ -522,24 +502,33 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                             Stopped
                           </span>
                         ) : tx.timerEndsAt ? (
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold ${
-                              timerInfo.isExpired
-                                ? 'bg-[#FF5252]/15 text-[#FF5252]'
-                                : 'bg-[#FFE27A]/50 text-[#1A1A1A]'
-                            }`}
-                          >
-                            <Timer className="w-3 h-3" />
-                            {timerInfo.isExpired ? 'Expired' : timerInfo.label}
-                          </span>
+                          <div className="space-y-0.5">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                                timerInfo.isExpired
+                                  ? 'bg-[#FF5252]/15 text-[#FF5252]'
+                                  : 'bg-[#FFE27A]/50 text-[#1A1A1A]'
+                              }`}
+                            >
+                              <Timer className="w-3 h-3" />
+                              {timerInfo.isExpired ? 'Expired' : timerInfo.label}
+                            </span>
+                            <div className="text-[10px] text-gray-500 font-sans">
+                              {formatTimerEndManila(tx.timerEndsAt)}
+                            </div>
+                          </div>
                         ) : (
                           <span className="text-gray-400">—</span>
                         )}
                       </td>
                     )}
                     <td className="py-3.5 px-4 text-right whitespace-nowrap tabular-nums">
-                      <div className="font-bold text-[#1A1A1A]">
-                        ₱{tx.totalAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                      <div
+                        className={`font-bold ${
+                          isBorrow || tx.totalAmount < 0 ? 'text-[#DC2626]' : 'text-[#1A1A1A]'
+                        }`}
+                      >
+                        {formatSignedPhp(tx.totalAmount)}
                       </div>
                       {tx.balanceDue > 0 && tx.transactionStatus !== 'void' && (
                         <div className="text-[11px] font-semibold text-[#FF5252]">
@@ -563,21 +552,6 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                         >
                           <Eye className="w-3.5 h-3.5" />
                         </button>
-
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => handleStartEdit(tx)}
-                            className="p-1.5 rounded-lg text-gray-600 hover:text-[#1A1A1A] hover:bg-gray-100 cursor-pointer"
-                            title={
-                              isFrontDeskAdmin
-                                ? 'Request transaction edit (Accountant approval)'
-                                : 'Edit pending transaction'
-                            }
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
 
                         {hasBalance && tx.transactionStatus !== 'void' && (
                           <button
@@ -622,7 +596,10 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const child = store.getOutletChildData('fnb_transactions', tx.outletRefId);
+                              const child = store.getOutletChildData(
+                                'fnb_transactions',
+                                tx.outletRefId
+                              );
                               setReceiptTx({ tx, fnb: child });
                             }}
                             className="p-1.5 rounded-lg text-gray-600 hover:bg-gray-100 cursor-pointer"
@@ -632,7 +609,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                           </button>
                         )}
 
-                        {tx.transactionStatus !== 'void' && (
+                        {canVoidPending && (
                           <button
                             type="button"
                             onClick={() => {
@@ -641,7 +618,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                               setVoidingTx(tx);
                             }}
                             className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
-                            title="Request void"
+                            title={isSuperAdmin ? 'Void pending transaction' : 'Request void'}
                           >
                             <XCircle className="w-3.5 h-3.5" />
                           </button>
@@ -656,44 +633,65 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
         </table>
       </div>
 
-      {/* Mobile List Item View */}
+      {/* Mobile List View */}
       <div className="md:hidden divide-y divide-gray-100">
         {rows.length === 0 ? (
           <div className="py-8 text-center text-xs text-gray-400">No transactions found.</div>
         ) : (
           rows.map((tx) => {
             const timerInfo = formatRemainingCountdown(tx.timerEndsAt, nowMs);
-            const hasBalance = tx.balanceDue > 0 || tx.transactionStatus === 'pending';
+            const hasBalance =
+              (tx.balanceDue > 0 || tx.transactionStatus === 'pending') &&
+              !(tx.outletSlug === 'events' && tx.totalAmount === 0);
             const canStopTimer =
               isTimedOutlet &&
               Boolean(tx.timerEndsAt) &&
               !tx.timerStoppedAt &&
               !timerInfo.isExpired &&
               tx.transactionStatus !== 'void';
-            const canEdit =
-              tx.transactionStatus !== 'void' &&
-              (isFrontDeskAdmin || tx.transactionStatus === 'pending');
+            const canVoidPending = tx.transactionStatus === 'pending' && !tx.isBorrowEntry;
+            const isBorrow = Boolean(tx.isBorrowEntry);
 
             return (
-              <div key={tx.transactionID} className="p-4 space-y-2.5">
+              <div
+                key={tx.transactionID}
+                className={`p-4 space-y-2.5 ${isBorrow ? 'bg-red-50/75' : ''}`}
+              >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="font-bold text-sm text-[#1A1A1A] truncate">{tx.customerName}</div>
+                    <div
+                      className={`font-bold text-sm truncate ${
+                        isBorrow ? 'text-red-900' : 'text-[#1A1A1A]'
+                      }`}
+                    >
+                      {tx.customerName}
+                    </div>
                     <div className="text-xs text-gray-500 truncate mt-0.5">{tx.outletService}</div>
                     {isTimedOutlet && (tx.timerStoppedAt || tx.timerEndsAt) && (
-                      <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FFE27A]/50 text-[#1A1A1A] font-mono text-[11px] font-bold">
-                        <Timer className="w-3 h-3" />
-                        {tx.timerStoppedAt
-                          ? 'Stopped'
-                          : timerInfo.isExpired
-                          ? 'Expired'
-                          : timerInfo.label}
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FFE27A]/50 text-[#1A1A1A] font-mono text-[11px] font-bold">
+                          <Timer className="w-3 h-3" />
+                          {tx.timerStoppedAt
+                            ? 'Stopped'
+                            : timerInfo.isExpired
+                            ? 'Expired'
+                            : timerInfo.label}
+                        </span>
+                        {tx.timerEndsAt && !tx.timerStoppedAt && (
+                          <span className="text-[10px] text-gray-500">
+                            {formatTimerEndManila(tx.timerEndsAt)}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
                   <div className="text-right shrink-0">
-                    <div className="font-extrabold text-sm text-[#1A1A1A] tabular-nums">
-                      ₱{tx.totalAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                    <div
+                      className={`font-extrabold text-sm tabular-nums ${
+                        isBorrow || tx.totalAmount < 0 ? 'text-[#DC2626]' : 'text-[#1A1A1A]'
+                      }`}
+                    >
+                      {formatSignedPhp(tx.totalAmount)}
                     </div>
                     {tx.balanceDue > 0 && tx.transactionStatus !== 'void' && (
                       <div className="text-[11px] font-bold text-[#FF5252] tabular-nums">
@@ -742,16 +740,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                       Extend
                     </button>
                   )}
-                  {canEdit && (
-                    <button
-                      type="button"
-                      onClick={() => handleStartEdit(tx)}
-                      className="px-2.5 py-1 rounded-lg bg-gray-100 text-[#1A1A1A] font-semibold"
-                    >
-                      Edit
-                    </button>
-                  )}
-                  {tx.transactionStatus !== 'void' && (
+                  {canVoidPending && (
                     <button
                       type="button"
                       onClick={() => {
@@ -761,7 +750,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                       }}
                       className="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 font-semibold ml-auto"
                     >
-                      Void
+                      {isSuperAdmin ? 'Void' : 'Request Void'}
                     </button>
                   )}
                 </div>
@@ -788,12 +777,6 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
       topBanner={topBanner}
       sidebarExtra={sidebarExtra}
     >
-      {editLockError && (
-        <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
-          {editLockError}
-        </div>
-      )}
-
       {bannerNotice && (
         <div
           className={`mb-4 p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 ${
@@ -813,7 +796,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
         </div>
       )}
 
-      {/* UNAVOIDABLE BLOCKING TIMER EXPIRY OVERLAY (Suppressed when Front-Desk global overlay handles it) */}
+      {/* UNAVOIDABLE BLOCKING TIMER EXPIRY OVERLAY */}
       {!suppressExpiredOverlay && expiredTimedTxs.length > 0 && (
         <div
           className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-150"
@@ -850,8 +833,9 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                     <div className="font-semibold text-[#1A1A1A]/80 mt-0.5">
                       {tx.outletName} · {tx.outletService}
                     </div>
-                    <div className="font-mono text-[11px] text-[#1A1A1A]/70 mt-0.5">
+                    <div className="font-mono text-[11px] text-[#1A1A1A]/75 mt-0.5">
                       {tx.transactionID}
+                      {tx.timerEndsAt ? ` · ${formatTimerEndManila(tx.timerEndsAt)}` : ''}
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -892,7 +876,6 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
           onBackToFnb={() => setViewMode('main')}
         />
       ) : activeNav === 'dashboard' ? (
-        /* TAB 1: DASHBOARD */
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
@@ -900,7 +883,12 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                 {outlet.name}
               </h1>
               <p className="text-xs text-gray-500 mt-0.5">
-                {todayFormatted} · {isFrontDeskAdmin ? 'Front-Desk (Admin)' : `${outlet.name} clerk`}
+                {todayFormatted} ·{' '}
+                {isSuperAdmin
+                  ? 'Super-Admin Live Outlet Session'
+                  : isFrontDeskUser
+                  ? 'Front-Desk Staff'
+                  : `${outlet.name} clerk`}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
@@ -930,14 +918,14 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <StatTile
               label="Today's sales"
-              value={`₱${totalSales.toLocaleString()}`}
+              value={formatSignedPhp(totalSales)}
               sub={`${transactions.length} transactions`}
               isHighlight={true}
             />
             <StatTile
               label="Paid"
               value={paidTransactions.length}
-              sub={`₱${totalSales.toLocaleString()} collected`}
+              sub={`${formatSignedPhp(totalSales)} collected`}
             />
             <StatTile
               label="Pending"
@@ -947,13 +935,20 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
             {renderOperationalTile()}
           </div>
 
+          {/* Live Space Availability Board for managed outlets */}
+          {isSpaceManaged && (
+            <SpaceAvailabilityBoard
+              outletSlug={outlet.slug}
+              title={`${outlet.name} availability`}
+            />
+          )}
+
           {renderTransactionTable(filteredTransactions.slice(0, 8), false)}
 
-          {/* Centralized Sync Calendar (Revision 003 — defaults to General across all outlets) */}
+          {/* Centralized Sync Calendar */}
           <CentralizedCalendar currentUser={user} currentOutlet={outlet} />
         </div>
       ) : activeNav === 'history' ? (
-        /* TAB 2: HISTORY */
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
@@ -969,10 +964,13 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={handleHeaderRequestVoid}
-                disabled={transactions.filter((t) => t.transactionStatus !== 'void').length === 0}
+                disabled={
+                  transactions.filter((t) => t.transactionStatus === 'pending' && !t.isBorrowEntry)
+                    .length === 0
+                }
                 className="px-4 py-2.5 rounded-xl bg-white border border-gray-300 text-xs font-semibold text-[#1A1A1A] hover:bg-gray-50 transition-colors cursor-pointer disabled:opacity-50 min-h-[42px]"
               >
-                Request void
+                {isSuperAdmin ? 'Void pending' : 'Request void'}
               </button>
               {outlet.slug === 'fnb' ? (
                 <button
@@ -999,7 +997,6 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
           {renderTransactionTable(filteredTransactions, true)}
         </div>
       ) : (
-        /* TAB 3: VOID REQUESTS */
         <div className="space-y-6">
           <div className="flex items-center justify-between gap-4">
             <div>
@@ -1007,7 +1004,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                 Void requests
               </h1>
               <p className="text-xs text-gray-500 mt-0.5">
-                Deletion requests sent to Accountant for approval ({outlet.name})
+                Pending-transaction deletion requests ({outlet.name}) · Paid records are immutable
               </p>
             </div>
             {headerExtra}
@@ -1027,7 +1024,8 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                   >
                     <div>
                       <div className="font-bold text-[#1A1A1A] font-mono">
-                        {v.transactionId} · ₱{v.amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                        {v.transactionId} · ₱
+                        {v.amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
                       </div>
                       <div className="text-gray-600 mt-0.5">
                         Reason: {v.reason} {v.note ? `— ${v.note}` : ''}
@@ -1055,7 +1053,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
         </div>
       )}
 
-      {/* INITIAL CASH DOWN PAYMENT MODAL (Rev 002 Two-Step Fix + Void on Cancel) */}
+      {/* INITIAL CASH DOWN PAYMENT / UPFRONT SETTLEMENT MODAL */}
       {initialCashDownTx && (
         <InitialDownPaymentCashModal
           transaction={initialCashDownTx}
@@ -1064,19 +1062,19 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
             setInitialCashDownTx(null);
             showNotice(
               'info',
-              `Initial Cash down payment of ₱${settled.toLocaleString('en-PH', {
+              `Cash payment of ₱${settled.toLocaleString('en-PH', {
                 minimumFractionDigits: 2,
-              })} recorded. Remaining balance stays pending.`
+              })} confirmed.`
             );
           }}
           onCancelledAndVoided={(txId) => {
             setInitialCashDownTx(null);
-            showNotice('warn', `Transaction ${txId} was voided because initial down payment was cancelled.`);
+            showNotice('warn', `Transaction ${txId} was voided because initial payment was cancelled.`);
           }}
         />
       )}
 
-      {/* PAY REMAINING BALANCE MODAL (Supports Cash / QRPh Mode Switching) */}
+      {/* PAY REMAINING BALANCE MODAL */}
       {payBalanceTx && (
         <PayBalanceModal
           transaction={payBalanceTx}
@@ -1114,7 +1112,10 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                 <div className="flex justify-between text-gray-600">
                   <span>Added charge ({extendHours}h)</span>
                   <span className="font-bold text-[#1A1A1A] tabular-nums">
-                    +₱{((extendTx.hourlyRate || 0) * extendHours).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                    +₱
+                    {((extendTx.hourlyRate || 0) * extendHours).toLocaleString('en-PH', {
+                      minimumFractionDigits: 2,
+                    })}
                   </span>
                 </div>
               </div>
@@ -1181,11 +1182,13 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
         </div>
       )}
 
-      {/* REQUEST VOID MODAL */}
+      {/* VOID PENDING TRANSACTION MODAL */}
       {voidingTx && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 animate-in fade-in duration-150">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-gray-200 shadow-2xl">
-            <h3 className="text-base font-extrabold text-[#1A1A1A]">Request void</h3>
+            <h3 className="text-base font-extrabold text-[#1A1A1A]">
+              {isSuperAdmin ? 'Void pending transaction' : 'Request void (Pending only)'}
+            </h3>
 
             <div className="mt-3 p-3.5 rounded-xl bg-[#FFE27A] text-[#1A1A1A] text-xs">
               <div className="font-bold font-mono">
@@ -1219,14 +1222,16 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                 <textarea
                   value={voidNote}
                   onChange={(e) => setVoidNote(e.target.value)}
-                  placeholder="Add a short note for the Accountant"
+                  placeholder="Add a short note"
                   rows={2}
                   className="w-full px-3 py-2 rounded-xl border border-gray-300 text-[#1A1A1A] outline-none"
                 />
               </div>
 
               <p className="text-[11px] text-gray-500">
-                Sent to Accountant for approval. The transaction is kept until approved.
+                {isSuperAdmin
+                  ? 'Super-Admin action voids this pending record immediately.'
+                  : 'Sent to Admin / Accountant for approval. Paid transactions cannot be voided.'}
               </p>
 
               <div className="grid grid-cols-2 gap-2.5 pt-1">
@@ -1241,7 +1246,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                   type="submit"
                   className="py-2.5 px-4 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] font-bold cursor-pointer min-h-[42px]"
                 >
-                  Send request
+                  {isSuperAdmin ? 'Void now' : 'Send request'}
                 </button>
               </div>
             </form>
@@ -1249,133 +1254,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
         </div>
       )}
 
-      {/* EDIT TRANSACTION MODAL (Clerk Pending Direct OR Front-Desk Accountant Approval Request) */}
-      {editingTx && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-gray-200 shadow-2xl">
-            <div className="flex items-center justify-between pb-3 border-b border-gray-100 mb-4">
-              <div>
-                <h3 className="text-base font-extrabold text-[#1A1A1A]">
-                  {isFrontDeskAdmin ? 'Request transaction edit' : 'Edit pending transaction'}
-                </h3>
-                <p className="text-[11px] text-gray-500 font-mono">
-                  {editingTx.transactionID}{' '}
-                  {isFrontDeskAdmin ? '· Requires Accountant approval' : '· 120s edit lock active'}
-                </p>
-              </div>
-              <button type="button" onClick={handleCancelEdit} className="text-gray-400 hover:text-[#1A1A1A] cursor-pointer">
-                ✕
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveEdit} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block text-gray-600 font-semibold mb-1">Customer name</label>
-                <input
-                  type="text"
-                  value={editCustomer}
-                  onChange={(e) => setEditCustomer(e.target.value)}
-                  className="w-full p-2.5 rounded-xl border border-gray-300"
-                  required
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-gray-600 font-semibold mb-1">Selling price (₱)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={editAmount}
-                    onChange={(e) => setEditAmount(Number(e.target.value))}
-                    className="w-full p-2.5 rounded-xl border border-gray-300 font-bold tabular-nums"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-gray-600 font-semibold mb-1">Discount (20% SC/PWD)</label>
-                  <div className="flex p-1 bg-gray-100 rounded-xl gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setEditDiscountApplied(false)}
-                      className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        !editDiscountApplied ? 'bg-white text-[#1A1A1A] shadow-2xs' : 'text-gray-600'
-                      }`}
-                    >
-                      No
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditDiscountApplied(true)}
-                      className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        editDiscountApplied ? 'bg-[#FFE27A] text-[#1A1A1A] font-bold shadow-2xs' : 'text-gray-600'
-                      }`}
-                    >
-                      Yes
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {isFrontDeskAdmin && (
-                <>
-                  <div>
-                    <label className="block text-gray-600 font-semibold mb-1">Target status</label>
-                    <select
-                      value={editStatus}
-                      onChange={(e) => setEditStatus(e.target.value as TransactionStatus)}
-                      className="w-full p-2.5 rounded-xl border border-gray-300 bg-white"
-                    >
-                      <option value="paid">Paid</option>
-                      <option value="pending">Pending</option>
-                      <option value="void">Void</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-gray-600 font-semibold mb-1">Reason / Audit note *</label>
-                    <textarea
-                      value={editNote}
-                      onChange={(e) => setEditNote(e.target.value)}
-                      placeholder="Explain why this transaction needs adjustment"
-                      rows={2}
-                      className="w-full p-2.5 rounded-xl border border-gray-300"
-                      required
-                    />
-                  </div>
-                </>
-              )}
-
-              <div className="p-3 bg-[#FFE27A] rounded-xl flex justify-between font-bold text-[#1A1A1A]">
-                <span>Revised total</span>
-                <span className="tabular-nums">
-                  ₱
-                  {calculateDiscountBreakdown(editAmount, editDiscountApplied).totalAmount.toLocaleString(
-                    'en-PH',
-                    { minimumFractionDigits: 2 }
-                  )}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={handleCancelEdit}
-                  className="py-2.5 px-4 rounded-xl bg-white border border-gray-300 text-[#1A1A1A] font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="py-2.5 px-4 rounded-xl bg-[#FF5252] text-[#1A1A1A] font-bold cursor-pointer"
-                >
-                  {isFrontDeskAdmin ? 'Submit for approval' : 'Save changes'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* UNIVERSAL TRANSACTION DETAILS MODAL (EYE ICON) */}
+      {/* UNIVERSAL TRANSACTION DETAILS MODAL */}
       {detailTx && (
         <TransactionDetailsModal transaction={detailTx} onClose={() => setDetailTx(null)} />
       )}
@@ -1390,7 +1269,10 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
           }}
           onVoidCancelledInitial={(txId) => {
             loadData();
-            showNotice('warn', `Transaction ${txId} was voided because initial QR Ph down payment was cancelled.`);
+            showNotice(
+              'warn',
+              `Transaction ${txId} was voided because initial QR Ph payment was cancelled.`
+            );
           }}
         />
       )}

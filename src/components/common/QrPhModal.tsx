@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { MasterTransaction } from '../../types';
-import { store } from '../../db/store';
+import { isUpfrontTimedOutlet, store } from '../../db/store';
 import { CheckCircle } from 'lucide-react';
 
 interface QrPhModalProps {
@@ -26,6 +26,13 @@ export const QrPhModal: React.FC<QrPhModalProps> = ({
     transaction.paymentArrangement === 'Down Payment' &&
     transaction.amountPaid === 0;
 
+  const isUpfrontLockedCancelVoid =
+    isUpfrontTimedOutlet(transaction.outletSlug) &&
+    transaction.transactionStatus === 'pending' &&
+    transaction.amountPaid === 0;
+
+  const shouldVoidOnCancel = isInitialDownPayment || isUpfrontLockedCancelVoid;
+
   const payableAmount = pendingInst
     ? pendingInst.amount
     : transaction.balanceDue > 0
@@ -34,6 +41,8 @@ export const QrPhModal: React.FC<QrPhModalProps> = ({
 
   const phaseLabel = isInitialDownPayment
     ? 'Initial Down Payment (QR Ph)'
+    : isUpfrontLockedCancelVoid
+    ? 'Upfront Payment Required (QR Ph)'
     : transaction.paymentArrangement === 'Down Payment' && transaction.amountPaid > 0
     ? 'Remaining Balance Settlement (QR Ph)'
     : 'Scan to pay (QR Ph)';
@@ -54,7 +63,7 @@ export const QrPhModal: React.FC<QrPhModalProps> = ({
   };
 
   const handleCancel = () => {
-    if (isInitialDownPayment) {
+    if (shouldVoidOnCancel) {
       store.voidCancelledInitialPayment(transaction.transactionID);
       if (onVoidCancelledInitial) {
         onVoidCancelledInitial(transaction.transactionID);
@@ -81,17 +90,14 @@ export const QrPhModal: React.FC<QrPhModalProps> = ({
         )}
         {!isInitialDownPayment && <div className="mb-4" />}
 
-        {/* Crisp QR Code Frame */}
         <div className="inline-block bg-white border border-gray-200 p-4 rounded-2xl mb-4">
           <div className="w-40 h-40 mx-auto grid grid-cols-7 grid-rows-7 gap-1 bg-white">
-            {/* Top-left finder */}
             <div className="col-span-2 row-span-2 border-4 border-[#1A1A1A] rounded-xs p-1">
               <div className="w-full h-full bg-[#1A1A1A]" />
             </div>
             <div className="bg-[#1A1A1A]" />
             <div className="bg-white" />
             <div className="bg-[#1A1A1A]" />
-            {/* Top-right finder */}
             <div className="col-span-2 row-span-2 border-4 border-[#1A1A1A] rounded-xs p-1">
               <div className="w-full h-full bg-[#1A1A1A]" />
             </div>
@@ -99,7 +105,6 @@ export const QrPhModal: React.FC<QrPhModalProps> = ({
             <div className="bg-[#1A1A1A]" />
             <div className="bg-[#1A1A1A]" />
 
-            {/* Middle matrix */}
             <div className="bg-[#1A1A1A]" />
             <div className="bg-white" />
             <div className="bg-[#1A1A1A]" />
@@ -124,7 +129,6 @@ export const QrPhModal: React.FC<QrPhModalProps> = ({
             <div className="bg-white" />
             <div className="bg-[#1A1A1A]" />
 
-            {/* Bottom-left finder */}
             <div className="col-span-2 row-span-2 border-4 border-[#1A1A1A] rounded-xs p-1">
               <div className="w-full h-full bg-[#1A1A1A]" />
             </div>
@@ -153,8 +157,8 @@ export const QrPhModal: React.FC<QrPhModalProps> = ({
           )}
         </div>
         <p className="text-xs text-gray-500 mt-1 mb-5 leading-relaxed">
-          {isInitialDownPayment
-            ? 'Cancelling this initial down payment will instantly void the transaction.'
+          {shouldVoidOnCancel
+            ? 'Cancelling this upfront QR Ph payment will immediately void the transaction and free the court/table.'
             : 'Prototype: payment is validated the moment this unique QR is scanned.'}
         </p>
 
@@ -165,7 +169,7 @@ export const QrPhModal: React.FC<QrPhModalProps> = ({
             disabled={isProcessing || feedback !== null}
             className="py-2.5 px-4 rounded-xl bg-white border border-gray-300 text-[#1A1A1A] font-semibold text-xs hover:bg-gray-50 transition-colors cursor-pointer disabled:opacity-50 min-h-[42px]"
           >
-            {isInitialDownPayment ? 'Cancel & Void' : 'Cancel'}
+            {shouldVoidOnCancel ? 'Cancel & Void' : 'Cancel'}
           </button>
           <button
             type="button"

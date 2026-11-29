@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { MasterTransaction, PaymentChannel } from '../../types';
-import { store } from '../../db/store';
+import { isUpfrontTimedOutlet, store } from '../../db/store';
 import { Banknote, QrCode, AlertTriangle } from 'lucide-react';
 
 interface InitialDownPaymentCashModalProps {
@@ -22,6 +22,8 @@ export const InitialDownPaymentCashModal: React.FC<InitialDownPaymentCashModalPr
   const pendingInst = store.getPendingInstallment(transaction.transactionID);
   const downAmount = pendingInst?.amount ?? transaction.totalAmount;
   const remainingAfter = Math.max(0, Math.round((transaction.totalAmount - downAmount) * 100) / 100);
+  const isUpfrontLocked =
+    isUpfrontTimedOutlet(transaction.outletSlug) && transaction.paymentArrangement === 'Full Payment';
 
   const handleConfirm = (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,10 +41,10 @@ export const InitialDownPaymentCashModal: React.FC<InitialDownPaymentCashModalPr
       <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-gray-200 shadow-2xl space-y-4">
         <div>
           <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#FFE27A] text-[#1A1A1A] text-[10px] font-extrabold uppercase tracking-wider mb-1.5">
-            Initial Down Payment Required
+            {isUpfrontLocked ? 'Upfront Payment Required' : 'Initial Down Payment Required'}
           </span>
           <h3 className="text-base font-extrabold text-[#1A1A1A]">
-            Confirm Cash Down Payment
+            {isUpfrontLocked ? 'Confirm Upfront Cash Payment' : 'Confirm Cash Down Payment'}
           </h3>
           <p className="text-xs text-gray-500 mt-0.5 font-mono">
             {transaction.transactionID} · {transaction.customerName}
@@ -57,13 +59,15 @@ export const InitialDownPaymentCashModal: React.FC<InitialDownPaymentCashModalPr
             </span>
           </div>
           <div className="flex justify-between items-baseline pt-1 border-t border-[#1A1A1A]/15">
-            <span className="font-extrabold">Initial Cash Due Now</span>
+            <span className="font-extrabold">
+              {isUpfrontLocked ? 'Upfront Cash Due Now' : 'Initial Cash Due Now'}
+            </span>
             <span className="text-xl font-extrabold tabular-nums">
               ₱{downAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
             </span>
           </div>
           <div className="flex justify-between text-[11px] font-semibold text-[#1A1A1A]/75">
-            <span>Remaining balance after down payment</span>
+            <span>Remaining balance after payment</span>
             <span className="tabular-nums">
               ₱{remainingAfter.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
             </span>
@@ -88,7 +92,9 @@ export const InitialDownPaymentCashModal: React.FC<InitialDownPaymentCashModalPr
           <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-[11px] text-red-800 flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
-              If the customer cancels or refuses to pay the initial down payment, clicking Cancel &amp; Void will instantly void this transaction.
+              {isUpfrontLocked
+                ? 'This outlet requires upfront payment. Cancelling will immediately void the transaction and release the court or table.'
+                : 'If the customer cancels or refuses to pay the initial down payment, clicking Cancel & Void will instantly void this transaction.'}
             </span>
           </div>
 
@@ -104,7 +110,7 @@ export const InitialDownPaymentCashModal: React.FC<InitialDownPaymentCashModalPr
               type="submit"
               className="py-2.5 px-4 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] font-bold text-xs cursor-pointer min-h-[42px]"
             >
-              Confirm Down Payment
+              {isUpfrontLocked ? 'Confirm Upfront Cash' : 'Confirm Down Payment'}
             </button>
           </div>
         </form>

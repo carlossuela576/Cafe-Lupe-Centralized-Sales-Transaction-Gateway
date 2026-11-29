@@ -22,12 +22,13 @@ import {
 } from '../../types';
 import { store } from '../../db/store';
 import { TransactionDetailsModal } from './TransactionDetailsModal';
-import { Calendar as CalendarIcon, ChevronDown, Plus, Trash2, X } from 'lucide-react';
+import { Calendar as CalendarIcon, ChevronDown, Plus, RotateCcw, Trash2, X, Ban } from 'lucide-react';
 
 interface CentralizedCalendarProps {
   currentUser: User;
   currentOutlet?: Outlet | null;
   title?: string;
+  readOnly?: boolean;
 }
 
 const OUTLET_EVENT_PALETTE: Record<string, { bg: string; border: string; text: string }> = {
@@ -64,8 +65,8 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
   currentUser,
   currentOutlet = null,
   title = 'Centralized outlet calendar',
+  readOnly = false,
 }) => {
-  // Always defaults to 'all' ("General") per Revision 003 confirmed specification
   const [outletFilter, setOutletFilter] = useState<'all' | OutletSlug>('all');
   const [transactions, setTransactions] = useState<MasterTransaction[]>(() => store.getTransactions());
   const [customEvents, setCustomEvents] = useState<CalendarEventRecord[]>(() =>
@@ -77,7 +78,7 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
   const [selectedTx, setSelectedTx] = useState<MasterTransaction | null>(null);
   const [selectedBooking, setSelectedBooking] = useState<CalendarEventRecord | null>(null);
 
-  // Add custom schedule modal
+  // Add / Re-book schedule modal
   const [showAddModal, setShowAddModal] = useState(false);
   const [newOutletSlug, setNewOutletSlug] = useState<OutletSlug>(
     currentOutlet?.slug || 'pickleball'
@@ -109,12 +110,18 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
     }
   }, [currentOutlet?.slug]);
 
+  // Filter outlets list so 'reservations' never appears as an outlet filter option (Rev 004)
+  const filterableOutlets = useMemo(
+    () => outlets.filter((o) => (o.slug as string) !== 'reservations'),
+    [outlets]
+  );
+
   const calendarEvents: EventInput[] = useMemo(() => {
     const items: EventInput[] = [];
 
-    // 1. Sync non-void outlet transactions
+    // 1. Sync non-void, non-borrow outlet transactions
     for (const tx of transactions) {
-      if (tx.transactionStatus === 'void') continue;
+      if (tx.transactionStatus === 'void' || tx.isBorrowEntry) continue;
       if (outletFilter !== 'all' && tx.outletSlug !== outletFilter) continue;
 
       const palette = getOutletPalette(tx.outletSlug);
@@ -135,10 +142,13 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
       let allDay = false;
 
       if (tx.outletSlug === 'hostel' && child?.checkIn) {
-        start = child.checkIn;
-        end = child.checkOut || undefined;
-        allDay = true;
+        start = `${child.checkIn}T${child.checkInTime || '14:00'}:00`;
+        end = child.checkOut ? `${child.checkOut}T${child.checkOutTime || '12:00'}:00` : undefined;
+        allDay = false;
       } else if (tx.outletSlug === 'events' && child?.eventDate) {
+        // Skip duplicating if a linked calendar event already exists for this Events contract
+        const hasLinkedCal = customEvents.some((ce) => ce.linkedTransactionId === tx.transactionID);
+        if (hasLinkedCal) continue;
         start = child.eventDate;
         allDay = true;
       } else if (tx.outletSlug === 'gym' && child?.membershipStart) {
@@ -194,6 +204,10 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
   }, [transactions, customEvents, outletFilter]);
 
   const handleDateSelect = (selectInfo: DateSelectInfo) => {
+    if (readOnly) {
+      selectInfo.view.calendar.unselect();
+      return;
+    }
     const startDatePart = selectInfo.startStr.slice(0, 10);
     setNewDate(startDatePart);
     setNewEndDate(selectInfo.allDay && selectInfo.endStr ? selectInfo.endStr.slice(0, 10) : '');
@@ -226,10 +240,10 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
 
   const handleCreateSchedule = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim() || !newCustomer.trim() || !newDate) return;
+    if (readOnly || !newTitle.trim() || !newCustomer.trim() || !newDate) return;
 
     const targetOutlet =
-      outlets.find((o) => o.slug === newOutletSlug) || outlets[0];
+      filterableOutlets.find((o) => o.slug === newOutletSlug) || filterableOutlets[0];
 
     const startIso = newAllDay ? newDate : `${newDate}T${newStartTime}:00`;
     const endIso = newAllDay
@@ -255,8 +269,25 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
     setNewNotes('');
   };
 
+  const handleRebookFromSelected = (booking: CalendarEventRecord) => {
+    setNewOutletSlug(booking.outletSlug);
+    setNewTitle(booking.title);
+    setNewCustomer(booking.customerName);
+    setNewCategory(booking.category);
+    setNewDate(booking.start.slice(0, 10));
+    setNewEndDate(booking.allDay && booking.end ? booking.end.slice(0, 10) : '');
+    setNewAllDay(booking.allDay);
+    if (!booking.allDay && booking.start.includes('T')) {
+      setNewStartTime(booking.start.slice(11, 16));
+      setNewEndTime(booking.end?.includes('T') ? booking.end.slice(11, 16) : '16:00');
+    }
+    setNewNotes(booking.notes || '');
+    setSelectedBooking(null);
+    setShowAddModal(true);
+  };
+
   const activeFilterOutlet =
-    outletFilter === 'all' ? null : outlets.find((o) => o.slug === outletFilter);
+    outletFilter === 'all' ? null : filterableOutlets.find((o) => o.slug === outletFilter);
 
   return (
     <section className="bg-white rounded-2xl border border-gray-200/90 overflow-hidden">
@@ -280,7 +311,6 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* General Button */}
           <button
             type="button"
             onClick={() => setOutletFilter('all')}
@@ -293,7 +323,6 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
             General
           </button>
 
-          {/* Shortcut to isolate the active outlet when inside an Outlet Dashboard */}
           {currentOutlet && (
             <button
               type="button"
@@ -308,7 +337,6 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
             </button>
           )}
 
-          {/* Full Outlet Filter Dropdown */}
           <div className="relative">
             <select
               value={outletFilter}
@@ -317,7 +345,7 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
               className="pl-3 pr-8 py-2 rounded-xl border border-gray-300 bg-white text-xs font-semibold text-[#1A1A1A] appearance-none cursor-pointer outline-none focus:border-[#1A1A1A]"
             >
               <option value="all">General (All Outlets)</option>
-              {outlets.map((o) => (
+              {filterableOutlets.map((o) => (
                 <option key={o.id} value={o.slug}>
                   {o.name}
                 </option>
@@ -326,21 +354,23 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
             <ChevronDown className="w-3.5 h-3.5 text-gray-500 absolute right-2.5 top-2.5 pointer-events-none" />
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setNewDate(toLocalDateInput(new Date()));
-              setNewEndDate('');
-              setNewTitle('');
-              setNewCustomer('');
-              setNewNotes('');
-              setShowAddModal(true);
-            }}
-            className="px-3.5 py-2 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add schedule
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => {
+                setNewDate(toLocalDateInput(new Date()));
+                setNewEndDate('');
+                setNewTitle('');
+                setNewCustomer('');
+                setNewNotes('');
+                setShowAddModal(true);
+              }}
+              className="px-3.5 py-2 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add reservation
+            </button>
+          )}
         </div>
       </div>
 
@@ -362,8 +392,8 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
               right: 'dayGridMonth,timeGridWeek,timeGridDay,listWeek',
             }}
             events={calendarEvents}
-            selectable={true}
-            selectMirror={true}
+            selectable={!readOnly}
+            selectMirror={!readOnly}
             dayMaxEvents={3}
             weekends={true}
             height={640}
@@ -373,7 +403,7 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
         </div>
       </div>
 
-      {/* Transaction Details Modal (when clicking synced transaction event) */}
+      {/* Transaction Details Modal */}
       {selectedTx && (
         <TransactionDetailsModal
           transaction={selectedTx}
@@ -434,62 +464,97 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
               )}
             </div>
 
-            <div className="pt-2 border-t border-gray-100 space-y-2">
-              <div className="text-[11px] font-semibold text-gray-500">Update schedule status</div>
-              <div className="grid grid-cols-3 gap-2 text-xs">
-                {(['scheduled', 'ongoing', 'completed'] as const).map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => {
-                      store.updateCalendarEventStatus(selectedBooking.calendarID, st);
-                      setSelectedBooking({ ...selectedBooking, status: st });
-                    }}
-                    className={`py-2 rounded-xl font-bold capitalize cursor-pointer border ${
-                      selectedBooking.status === st
-                        ? 'bg-[#FFE27A] border-[#1A1A1A]/20 text-[#1A1A1A]'
-                        : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'
-                    }`}
-                  >
-                    {st}
-                  </button>
-                ))}
-              </div>
-            </div>
+            {!readOnly && (
+              <>
+                <div className="pt-2 border-t border-gray-100 space-y-2">
+                  <div className="text-[11px] font-semibold text-gray-500">Update schedule status</div>
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    {(['scheduled', 'ongoing', 'completed'] as const).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => {
+                          store.updateCalendarEventStatus(selectedBooking.calendarID, st);
+                          setSelectedBooking({ ...selectedBooking, status: st });
+                        }}
+                        className={`py-2 rounded-xl font-bold capitalize cursor-pointer border ${
+                          selectedBooking.status === st
+                            ? 'bg-[#FFE27A] border-[#1A1A1A]/20 text-[#1A1A1A]'
+                            : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
-            <div className="flex items-center justify-between gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  store.deleteCalendarEvent(selectedBooking.calendarID);
-                  setSelectedBooking(null);
-                }}
-                className="px-3.5 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Remove
-              </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        store.updateCalendarEventStatus(selectedBooking.calendarID, 'cancelled');
+                        setSelectedBooking(null);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Ban className="w-3.5 h-3.5" />
+                      Cancel reservation
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRebookFromSelected(selectedBooking)}
+                      className="px-3 py-2 rounded-xl bg-[#FFE27A] hover:bg-[#fed650] text-[#1A1A1A] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Re-book
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        store.deleteCalendarEvent(selectedBooking.calendarID);
+                        setSelectedBooking(null);
+                      }}
+                      className="p-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 cursor-pointer"
+                      title="Delete permanently"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBooking(null)}
+                    className="px-4 py-2 rounded-xl bg-white border border-gray-300 text-[#1A1A1A] font-semibold text-xs cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+              </>
+            )}
+
+            {readOnly && (
               <button
                 type="button"
                 onClick={() => setSelectedBooking(null)}
-                className="px-4 py-2.5 rounded-xl bg-white border border-gray-300 text-[#1A1A1A] font-semibold text-xs cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-[#1A1A1A] text-white font-bold text-xs cursor-pointer"
               >
                 Close
               </button>
-            </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* Add Custom Calendar Schedule Modal */}
-      {showAddModal && (
+      {/* Add / Re-book Calendar Schedule Modal */}
+      {showAddModal && !readOnly && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-gray-200 shadow-2xl">
             <div className="flex items-center justify-between pb-3 border-b border-gray-100 mb-4">
               <div>
-                <h3 className="text-base font-extrabold text-[#1A1A1A]">Add calendar schedule</h3>
+                <h3 className="text-base font-extrabold text-[#1A1A1A]">Add calendar reservation</h3>
                 <p className="text-xs text-gray-500">
-                  Syncs instantly across Front-Desk and all outlet dashboards
+                  Syncs instantly across Reservations, Front-Desk, Admin, and outlet dashboards
                 </p>
               </div>
               <button
@@ -510,7 +575,7 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
                     onChange={(e) => setNewOutletSlug(e.target.value as OutletSlug)}
                     className="w-full p-2.5 rounded-xl border border-gray-300 bg-white"
                   >
-                    {outlets.map((o) => (
+                    {filterableOutlets.map((o) => (
                       <option key={o.id} value={o.slug}>
                         {o.name}
                       </option>
@@ -524,8 +589,8 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
                     onChange={(e) => setNewCategory(e.target.value as CalendarEventCategory)}
                     className="w-full p-2.5 rounded-xl border border-gray-300 bg-white"
                   >
-                    <option value="Booking">Booking</option>
                     <option value="Reservation">Reservation</option>
+                    <option value="Booking">Booking</option>
                     <option value="Tournament">Tournament</option>
                     <option value="Function">Function</option>
                     <option value="Maintenance">Maintenance</option>
@@ -637,7 +702,7 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
                   type="submit"
                   className="py-2.5 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] font-bold cursor-pointer"
                 >
-                  Save schedule
+                  Save reservation
                 </button>
               </div>
             </form>

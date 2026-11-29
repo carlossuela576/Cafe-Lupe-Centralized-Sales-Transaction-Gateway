@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { MasterTransaction, Outlet } from '../../types';
 import { store } from '../../db/store';
+import { formatTimerEndManila } from '../../utils/timeFormat';
 import { Bell, Clock, Square, Timer, TrendingUp } from 'lucide-react';
 
 const MASK = '*****';
@@ -10,7 +11,11 @@ function maskText(formatted: string | number, hidden: boolean): string {
 }
 
 function formatPhp(amount: number): string {
-  return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const abs = Math.abs(amount).toLocaleString('en-PH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return amount < 0 ? `-₱${abs}` : `₱${abs}`;
 }
 
 function formatRemainingCountdown(
@@ -94,8 +99,13 @@ export const FrontDeskTimerBoard: React.FC<FrontDeskTimerBoardProps> = ({
                   <div className="font-semibold text-[#1A1A1A]/80 truncate">
                     {tx.outletName} · {tx.outletService}
                   </div>
-                  <div className="mt-1 flex items-center gap-2 font-mono text-[11px] font-bold text-[#FF5252]">
+                  <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] font-bold text-[#FF5252]">
                     <span>00:00:00 Expired</span>
+                    {tx.timerEndsAt && (
+                      <span className="text-[#1A1A1A]/75 font-sans font-semibold">
+                        ({formatTimerEndManila(tx.timerEndsAt)})
+                      </span>
+                    )}
                     <span className="text-[#1A1A1A]/60">·</span>
                     <span className="text-[#1A1A1A] tabular-nums">
                       {maskText(formatPhp(tx.totalAmount), isPrivacyHidden)}
@@ -132,11 +142,9 @@ export const FrontDeskTimerBoard: React.FC<FrontDeskTimerBoardProps> = ({
               <Timer className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-extrabold text-[#1A1A1A]">
-                Pending rolling timers
-              </h2>
+              <h2 className="text-sm font-extrabold text-[#1A1A1A]">Pending rolling timers</h2>
               <p className="text-xs text-gray-500">
-                Live countdowns across Pickleball, Billiards, Table Tennis, and KTV Rooms
+                Live countdowns and scheduled end times across Pickleball, Billiards, Table Tennis, and KTV Rooms
               </p>
             </div>
           </div>
@@ -166,9 +174,12 @@ export const FrontDeskTimerBoard: React.FC<FrontDeskTimerBoardProps> = ({
                       <div className="text-gray-600 font-semibold truncate mt-0.5">
                         {tx.outletName}
                       </div>
-                      <div className="text-[11px] text-gray-500 truncate">
-                        {tx.outletService}
-                      </div>
+                      <div className="text-[11px] text-gray-500 truncate">{tx.outletService}</div>
+                      {tx.timerEndsAt && (
+                        <div className="text-[11px] font-semibold text-[#1A1A1A]/75 mt-1 tabular-nums">
+                          {formatTimerEndManila(tx.timerEndsAt)}
+                        </div>
+                      )}
                     </div>
                     <div className="text-right shrink-0">
                       <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#FFE27A] text-[#1A1A1A] font-mono font-extrabold text-xs tabular-nums">
@@ -244,7 +255,6 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
     const collectionRate = totalPotential > 0 ? Math.round((paidTotal / totalPotential) * 100) : 100;
     const avgTicket = paidTxs.length > 0 ? paidTotal / paidTxs.length : 0;
 
-    // Outlet sales ranking
     const outletMap = new Map<string, { name: string; paid: number; pending: number; count: number }>();
     for (const o of outlets) {
       outletMap.set(o.name, { name: o.name, paid: 0, pending: 0, count: 0 });
@@ -271,7 +281,6 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
     const topOutlet = outletSales[0] || { name: 'None', paid: 0, pending: 0, count: 0 };
     const maxOutletTotal = Math.max(1, ...outletSales.map((o) => o.paid + o.pending));
 
-    // 7-day trend
     const days: Array<{ label: string; isoDate: string; paid: number; pending: number }> = [];
     const today = new Date();
     for (let i = 6; i >= 0; i -= 1) {
@@ -298,10 +307,10 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
     }
 
     const distribution = [
-      { label: 'Paid Cash', value: cashPaid, color: '#1A1A1A' },
-      { label: 'Paid QR Ph', value: qrPaid, color: '#D97706' },
-      { label: 'Pending Balance', value: pendingBalance, color: '#FF5252' },
-      { label: 'Voided Value', value: voidTxs.reduce((s, t) => s + t.totalAmount, 0), color: '#D1D5DB' },
+      { label: 'Paid Cash', value: Math.max(0, cashPaid), color: '#1A1A1A' },
+      { label: 'Paid QR Ph', value: Math.max(0, qrPaid), color: '#D97706' },
+      { label: 'Pending Balance', value: Math.max(0, pendingBalance), color: '#FF5252' },
+      { label: 'Voided Value', value: Math.max(0, voidTxs.reduce((s, t) => s + t.totalAmount, 0)), color: '#D1D5DB' },
     ];
     const distTotal = Math.max(
       1,
@@ -324,12 +333,10 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
     };
   }, [transactions, outlets]);
 
-  // Build SVG donut segments
   const donutRadius = 46;
   const donutCirc = 2 * Math.PI * donutRadius;
   let runningOffset = 0;
 
-  // Build SVG line chart coordinates
   const maxDayVal = Math.max(100, ...analytics.days.map((d) => Math.max(d.paid, d.pending)));
   const chartW = 320;
   const chartH = 120;
@@ -338,21 +345,20 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
   const paidPoints = analytics.days
     .map((d, idx) => {
       const x = padX + (idx * (chartW - padX * 2)) / 6;
-      const y = chartH - padY - ((d.paid / maxDayVal) * (chartH - padY * 2));
+      const y = chartH - padY - ((Math.max(0, d.paid) / maxDayVal) * (chartH - padY * 2));
       return `${x},${y}`;
     })
     .join(' ');
   const pendingPoints = analytics.days
     .map((d, idx) => {
       const x = padX + (idx * (chartW - padX * 2)) / 6;
-      const y = chartH - padY - ((d.pending / maxDayVal) * (chartH - padY * 2));
+      const y = chartH - padY - ((Math.max(0, d.pending) / maxDayVal) * (chartH - padY * 2));
       return `${x},${y}`;
     })
     .join(' ');
 
   return (
     <section className="space-y-4">
-      {/* 4 Secondary Operational KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-2xl p-4 sm:p-5 bg-white border border-gray-200/90 flex flex-col justify-between">
           <div className="text-xs font-semibold text-gray-500">Outstanding balances</div>
@@ -405,9 +411,7 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
         </div>
       </div>
 
-      {/* 3 Visual KPI Graphs */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* 1. Top Outlets Sales Horizontal Bar Graph */}
         <div className="bg-white rounded-2xl border border-gray-200/90 p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div>
@@ -420,7 +424,7 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
           <div className="space-y-3">
             {analytics.outletSales.map((item) => {
               const total = item.paid + item.pending;
-              const widthPct = Math.max(4, Math.round((total / analytics.maxOutletTotal) * 100));
+              const widthPct = Math.max(4, Math.round((Math.max(0, total) / analytics.maxOutletTotal) * 100));
               return (
                 <div key={item.name} className="space-y-1 text-xs">
                   <div className="flex justify-between gap-2">
@@ -441,7 +445,6 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
           </div>
         </div>
 
-        {/* 2. Sales Distribution Pie/Donut Chart */}
         <div className="bg-white rounded-2xl border border-gray-200/90 p-5 space-y-4">
           <div>
             <h3 className="text-sm font-extrabold text-[#1A1A1A]">Sales distribution</h3>
@@ -450,14 +453,7 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
 
           <div className="flex items-center gap-4">
             <svg viewBox="0 0 120 120" className="w-28 h-28 shrink-0 -rotate-90">
-              <circle
-                cx="60"
-                cy="60"
-                r={donutRadius}
-                fill="none"
-                stroke="#F3F4F6"
-                strokeWidth="16"
-              />
+              <circle cx="60" cy="60" r={donutRadius} fill="none" stroke="#F3F4F6" strokeWidth="16" />
               {analytics.distribution.map((seg) => {
                 const segLen = (seg.value / analytics.distTotal) * donutCirc;
                 const dashArray = `${segLen} ${donutCirc - segLen}`;
@@ -509,7 +505,6 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
           </div>
         </div>
 
-        {/* 3. 7-Day Revenue & Pending Line Chart */}
         <div className="bg-white rounded-2xl border border-gray-200/90 p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -545,23 +540,11 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
                 strokeDasharray="3 3"
                 strokeWidth="1"
               />
-              <polyline
-                fill="none"
-                stroke="#FF5252"
-                strokeWidth="2"
-                strokeLinejoin="round"
-                points={pendingPoints}
-              />
-              <polyline
-                fill="none"
-                stroke="#1A1A1A"
-                strokeWidth="2.5"
-                strokeLinejoin="round"
-                points={paidPoints}
-              />
+              <polyline fill="none" stroke="#FF5252" strokeWidth="2" strokeLinejoin="round" points={pendingPoints} />
+              <polyline fill="none" stroke="#1A1A1A" strokeWidth="2.5" strokeLinejoin="round" points={paidPoints} />
               {analytics.days.map((d, idx) => {
                 const x = padX + (idx * (chartW - padX * 2)) / 6;
-                const y = chartH - padY - ((d.paid / maxDayVal) * (chartH - padY * 2));
+                const y = chartH - padY - ((Math.max(0, d.paid) / maxDayVal) * (chartH - padY * 2));
                 return (
                   <circle
                     key={d.isoDate}
@@ -585,10 +568,7 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
           <div className="pt-2 border-t border-gray-100 flex justify-between text-xs">
             <span className="text-gray-500">Today settled</span>
             <span className="font-mono font-bold text-[#1A1A1A] tabular-nums">
-              {maskText(
-                formatPhp(analytics.days[analytics.days.length - 1]?.paid || 0),
-                isPrivacyHidden
-              )}
+              {maskText(formatPhp(analytics.days[analytics.days.length - 1]?.paid || 0), isPrivacyHidden)}
             </span>
           </div>
         </div>

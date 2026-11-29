@@ -1,39 +1,56 @@
 import React, { useState, useEffect } from 'react';
 import { User } from '../../types';
 import { store } from '../../db/store';
-import { ChevronDown, ChevronUp, Key, CheckCircle2, Clock, XCircle, Search, Eye, EyeOff } from 'lucide-react';
+import { ForgotPasswordView } from './ForgotPasswordView';
+import { OTPConfirmationView } from './OTPConfirmationView';
+import { ChevronDown, ChevronUp, Key, CheckCircle2, Clock, XCircle, Search, Eye, EyeOff, Monitor } from 'lucide-react';
 
 interface LoginViewProps {
   onLoginSuccess: (user: User) => void;
+  onOverviewLoginSuccess: (user: User) => void;
   initialEmail?: string;
 }
 
-type AuthMode = 'login' | 'register' | 'status';
-type RetainedRoleChoice = 'gym' | 'fnb' | 'accountant' | 'admin';
+type AuthMode = 'login' | 'register' | 'status' | 'overview_login' | 'forgot' | 'otp';
+type RegisterRoleChoice = 'frontdesk' | 'reservations' | 'parking' | 'fnb' | 'accountant' | 'admin';
 
 type StatusLookupState =
   | { kind: 'found'; user: User; checkedAt: string }
   | { kind: 'not_found'; email: string; checkedAt: string }
   | null;
 
-export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEmail = '' }) => {
+export const LoginView: React.FC<LoginViewProps> = ({
+  onLoginSuccess,
+  onOverviewLoginSuccess,
+  initialEmail = '',
+}) => {
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [showCredsDrawer, setShowCredsDrawer] = useState(false);
 
-  // Registration state (retained roles/outlets only per Rev 001)
+  // Registration state
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPass, setRegPass] = useState('');
   const [showRegPassword, setShowRegPassword] = useState(false);
-  const [regRoleChoice, setRegRoleChoice] = useState<RetainedRoleChoice>('gym');
+  const [regRoleChoice, setRegRoleChoice] = useState<RegisterRoleChoice>('frontdesk');
 
   // Approval status lookup state
   const [statusEmail, setStatusEmail] = useState('');
   const [statusResult, setStatusResult] = useState<StatusLookupState>(null);
+
+  // Overview Log-in state
+  const [overviewEmail, setOverviewEmail] = useState('');
+  const [overviewPassword, setOverviewPassword] = useState('');
+  const [showOverviewPass, setShowOverviewPass] = useState(false);
+
+  // Forgot Password / OTP flow state
+  const [otpEmail, setOtpEmail] = useState('');
+  const [otpTemp, setOtpTemp] = useState('');
 
   useEffect(() => {
     if (initialEmail) {
@@ -45,6 +62,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setNotice(null);
     if (!email || !password) {
       setError('Please enter both your email and password.');
       return;
@@ -59,9 +77,28 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
     onLoginSuccess(res.user);
   };
 
+  const handleOverviewLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (!overviewEmail.trim() || !overviewPassword) {
+      setError('Please enter both your staff email and password.');
+      return;
+    }
+
+    const res = store.verifyOverviewCredentials(overviewEmail, overviewPassword);
+    if (!res.user) {
+      setError(res.error || 'Staff account does not exist or password is invalid.');
+      return;
+    }
+
+    onOverviewLoginSuccess(res.user);
+  };
+
   const handleRegister = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setNotice(null);
     if (!regName.trim() || !regEmail.trim() || !regPass) {
       setError('All registration fields are required.');
       return;
@@ -103,12 +140,56 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
   };
 
   const handleQuickFill = (presetEmail: string) => {
-    setMode('login');
-    setEmail(presetEmail);
-    setPassword('password123');
+    if (mode === 'overview_login') {
+      setOverviewEmail(presetEmail);
+      setOverviewPassword('password123');
+    } else {
+      setMode('login');
+      setEmail(presetEmail);
+      setPassword('password123');
+    }
     setError(null);
+    setNotice(null);
     setShowCredsDrawer(false);
   };
+
+  if (mode === 'forgot') {
+    return (
+      <ForgotPasswordView
+        initialEmail={email}
+        onOtpGenerated={(verifiedEmail, generatedOtp) => {
+          setOtpEmail(verifiedEmail);
+          setOtpTemp(generatedOtp);
+          setMode('otp');
+        }}
+        onBackToLogin={() => {
+          setError(null);
+          setMode('login');
+        }}
+      />
+    );
+  }
+
+  if (mode === 'otp') {
+    return (
+      <OTPConfirmationView
+        email={otpEmail}
+        initialOtpTemp={otpTemp}
+        onPasswordUpdated={(updatedEmail) => {
+          setEmail(updatedEmail);
+          setPassword('');
+          setOtpTemp('');
+          setNotice('Password updated! You can now log in with your new password.');
+          setMode('login');
+        }}
+        onBackToLogin={() => {
+          setError(null);
+          setOtpTemp('');
+          setMode('login');
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-[100dvh] flex flex-col md:flex-row bg-[#F7F7F7] text-[#1A1A1A] selection:bg-[#FFE27A] selection:text-[#1A1A1A]">
@@ -124,7 +205,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
           />
         </div>
 
-        {/* Retained Credentials Helper Drawer */}
+        {/* Revision 004 Credentials Helper Drawer */}
         <div className="mt-8 md:mt-0">
           <button
             type="button"
@@ -143,15 +224,17 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
           {showCredsDrawer && (
             <div className="mt-2 p-3.5 bg-white/95 rounded-2xl border border-[#1A1A1A]/15 space-y-2.5 text-xs max-w-md shadow-sm">
               <div className="text-[11px] text-gray-500">
-                All retained accounts use password{' '}
+                All staff accounts use password{' '}
                 <span className="font-mono font-bold text-[#1A1A1A]">password123</span>. Click to
                 fill:
               </div>
               <div className="grid grid-cols-2 gap-2">
                 {[
-                  { label: 'Front-Desk (Admin)', sub: 'All 9 merged outlets', email: 'admin@cafelupe.com' },
-                  { label: 'Accountant', sub: 'Reports & audits', email: 'accountant@cafelupe.com' },
-                  { label: 'Gym', sub: 'Standalone portal', email: 'gym@cafelupe.com' },
+                  { label: 'Cafe Lupe Admin', sub: 'Full system super-role', email: 'admin@cafelupe.com' },
+                  { label: 'Front-Desk', sub: '8 merged outlets w/ Gym', email: 'frontdesk@cafelupe.com' },
+                  { label: 'Reservations', sub: 'Calendar + bookings', email: 'reservations@cafelupe.com' },
+                  { label: 'Accountant', sub: 'Audit, AI & cash', email: 'accountant@cafelupe.com' },
+                  { label: 'Parking Lot', sub: 'Standalone outlet', email: 'parking@cafelupe.com' },
                   { label: 'F&B POS', sub: 'Kitchen & POS', email: 'fnb@cafelupe.com' },
                 ].map((item) => (
                   <button
@@ -178,6 +261,12 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
           <div className="w-full max-w-md bg-white rounded-2xl p-7 sm:p-8 border border-gray-200/90">
             <h2 className="text-xl font-extrabold text-[#1A1A1A] tracking-tight mb-6">Log in</h2>
 
+            {notice && (
+              <div className="mb-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+                {notice}
+              </div>
+            )}
+
             {error && (
               <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
                 {error}
@@ -198,7 +287,20 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">Password</label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-semibold text-gray-600">Password</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setNotice(null);
+                      setMode('forgot');
+                    }}
+                    className="text-xs font-semibold text-gray-600 hover:text-[#1A1A1A] underline underline-offset-4 cursor-pointer"
+                  >
+                    ForgotPassword
+                  </button>
+                </div>
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
@@ -231,6 +333,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
                   type="button"
                   onClick={() => {
                     setError(null);
+                    setNotice(null);
                     setMode('register');
                   }}
                   className="w-full py-2.5 px-4 rounded-xl bg-white border border-gray-300 hover:bg-gray-50 text-[#1A1A1A] font-semibold text-xs transition-colors cursor-pointer min-h-[42px]"
@@ -240,11 +343,12 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
               </div>
             </form>
 
-            <div className="mt-4 pt-3 border-t border-gray-100 text-center">
+            <div className="mt-4 pt-3 border-t border-gray-100 flex flex-col items-center gap-2.5 text-center">
               <button
                 type="button"
                 onClick={() => {
                   setError(null);
+                  setNotice(null);
                   setStatusResult(null);
                   setStatusEmail(email);
                   setMode('status');
@@ -253,7 +357,96 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
               >
                 Check approval status by email
               </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setNotice(null);
+                  setOverviewEmail(email);
+                  setOverviewPassword('');
+                  setMode('overview_login');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1A1A1A] hover:underline underline-offset-4 cursor-pointer"
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                Overview Log-in
+              </button>
             </div>
+          </div>
+        )}
+
+        {mode === 'overview_login' && (
+          <div className="w-full max-w-md bg-white rounded-2xl p-7 sm:p-8 border border-gray-200/90">
+            <h2 className="text-xl font-extrabold text-[#1A1A1A] tracking-tight">
+              Overview Log-in
+            </h2>
+            <p className="text-xs text-gray-500 mt-1 mb-5 leading-relaxed">
+              General read-only staff overview displaying live rolling timers, room/table availability, and centralized calendar.
+            </p>
+
+            {error && (
+              <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+                {error}
+              </div>
+            )}
+
+            <form onSubmit={handleOverviewLogin} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                  Staff email
+                </label>
+                <input
+                  type="email"
+                  value={overviewEmail}
+                  onChange={(e) => setOverviewEmail(e.target.value)}
+                  placeholder="frontdesk@cafelupe.com"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 focus:border-[#1A1A1A] text-sm sm:text-xs text-[#1A1A1A] bg-white outline-none"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1.5">Password</label>
+                <div className="relative">
+                  <input
+                    type={showOverviewPass ? 'text' : 'password'}
+                    value={overviewPassword}
+                    onChange={(e) => setOverviewPassword(e.target.value)}
+                    placeholder="••••••••••"
+                    className="w-full px-3.5 py-2.5 pr-10 rounded-xl border border-gray-300 focus:border-[#1A1A1A] text-sm sm:text-xs text-[#1A1A1A] bg-white outline-none"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOverviewPass((prev) => !prev)}
+                    aria-label={showOverviewPass ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-gray-400 hover:text-[#1A1A1A] cursor-pointer"
+                  >
+                    {showOverviewPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-2 space-y-2.5">
+                <button
+                  type="submit"
+                  className="w-full py-2.5 px-4 rounded-xl bg-[#FFE27A] hover:bg-[#fed650] text-[#1A1A1A] font-bold text-xs transition-colors cursor-pointer min-h-[42px]"
+                >
+                  Enter General Read-Only View
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setMode('login');
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-white border border-gray-300 hover:bg-gray-50 text-[#1A1A1A] font-semibold text-xs transition-colors cursor-pointer min-h-[42px]"
+                >
+                  Back to standard log in
+                </button>
+              </div>
+            </form>
           </div>
         )}
 
@@ -299,13 +492,15 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
                 <div className="relative">
                   <select
                     value={regRoleChoice}
-                    onChange={(e) => setRegRoleChoice(e.target.value as RetainedRoleChoice)}
+                    onChange={(e) => setRegRoleChoice(e.target.value as RegisterRoleChoice)}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 focus:border-[#1A1A1A] text-sm sm:text-xs text-[#1A1A1A] bg-white appearance-none pr-8 outline-none cursor-pointer"
                   >
-                    <option value="gym">Gym &amp; Combat Training</option>
-                    <option value="fnb">F&amp;B POS</option>
+                    <option value="frontdesk">Front-Desk (Merged Outlets)</option>
+                    <option value="reservations">Reservations Desk</option>
+                    <option value="parking">Parking Lot (Standalone)</option>
+                    <option value="fnb">F&amp;B POS (Standalone)</option>
                     <option value="accountant">Accountant</option>
-                    <option value="admin">Front-Desk (Admin)</option>
+                    <option value="admin">Cafe Lupe Admin</option>
                   </select>
                   <ChevronDown className="w-4 h-4 text-gray-400 absolute right-3 top-3 pointer-events-none" />
                 </div>
@@ -335,7 +530,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
               </div>
 
               <p className="text-[11px] text-gray-500 pt-1">
-                Front-Desk (Admin) must approve your account before you can log in.
+                An Admin or Accountant must approve your account before you can log in.
               </p>
 
               <div className="pt-1 space-y-2.5">
@@ -460,7 +655,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
 
                     {statusResult.user.approvalStatus === 'pending' && (
                       <p className="text-[11px] text-gray-500 leading-relaxed">
-                        Your request is awaiting Front-Desk approval.
+                        Your request is awaiting Admin or Accountant approval.
                       </p>
                     )}
 
@@ -481,7 +676,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialEma
 
                     {statusResult.user.approvalStatus === 'rejected' && (
                       <p className="text-[11px] text-red-700 leading-relaxed">
-                        This account request was declined by Front-Desk.
+                        This account request was declined by an Admin or Accountant.
                       </p>
                     )}
                   </>

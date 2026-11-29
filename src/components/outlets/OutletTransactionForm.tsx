@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Outlet,
   PaymentArrangement,
@@ -11,9 +11,20 @@ import {
   ParkingVehicleType,
   GymServiceCategory,
   GymClientStatus,
+  EventsVenueChoice,
+  SpaceUnitStatus,
 } from '../../types';
-import { store, calculateDiscountBreakdown, TIMED_OUTLET_SLUGS } from '../../db/store';
-import { ChevronDown, Clock, Check } from 'lucide-react';
+import {
+  store,
+  calculateDiscountBreakdown,
+  TIMED_OUTLET_SLUGS,
+  SPACE_MANAGED_OUTLETS,
+  isUpfrontTimedOutlet,
+} from '../../db/store';
+import { isValidEmail } from '../../utils/OTPAlgo';
+import { downloadEventContractPdf } from '../../utils/pdfReport';
+import { formatTimerEndManila, getManilaTodayDateString } from '../../utils/timeFormat';
+import { AlertTriangle, Clock, Check, FileDown } from 'lucide-react';
 
 interface OutletTransactionFormProps {
   outlet: Outlet;
@@ -23,15 +34,15 @@ interface OutletTransactionFormProps {
 }
 
 const OUTLET_FORM_SUBTITLES: Record<string, string> = {
-  pickleball: 'Hourly court rental (₱150/pax/hr) plus optional paddle & ball rentals',
+  pickleball: 'Hourly court rental (₱150/pax/hr) · Upfront Full Payment required',
   hostel: '12% VAT-inclusive room accommodations, no service charge',
   gym: 'Annual membership, monthly bundles, combat coaching & self-train sessions',
   pool: 'Complimentary for hotel guests; walk-ins ₱300 adult / ₱150 child',
   ktv: 'Rooms 1–4 with hourly billing (₱1,000/hr) or consumable packages',
-  billiards: 'Hourly table rental with live session countdown timer',
-  tabletennis: 'Upstairs ping-pong tables (₱250/hr) with live session timer',
+  billiards: 'Hourly table rental · Upfront Full Payment required',
+  tabletennis: 'Upstairs ping-pong tables (₱250/hr) · Upfront Full Payment required',
   parking: '₱50 (4 wheels), ₱30 (2 wheels), free for checked-in hotel guests',
-  events: 'Private functions, concerts and location shoots',
+  events: 'Zero-amount contract booking synced to Centralized Calendar with downloadable PDF contract',
 };
 
 const HOSTEL_ROOM_RATES: Record<HostelRoomType, number> = {
@@ -54,6 +65,25 @@ const KTV_PACKAGE_LABELS: Record<KtvPackageType, string> = {
   'KTV 1 & 2 Package': 'KTV 1 & 2 - 3 hours (₱1,000/hr) + ₱5,000 consumable (10-15 pax)',
   'KTV Suite 4 Package': 'KTV Suite 4 - 3 hours (₱1,000/hr) + ₱15,000 consumable (20-25 pax)',
 };
+
+const EVENTS_VENUES: EventsVenueChoice[] = [
+  'KTV1',
+  'KTV2',
+  'KTV4',
+  'Billiards',
+  'Spin Room',
+  'Dine-in Area',
+];
+
+const EVENTS_CATEGORIES = [
+  'Private Function',
+  'Corporate Event',
+  'Pre-Christmas Party',
+  'Concert',
+  'TV Show Location',
+  'Indie Film Shoot',
+  'Commercial Shoot',
+];
 
 const GYM_ANNUAL_INCLUSIONS = [
   '1 Year Membership',
@@ -139,7 +169,6 @@ function computeGymPricing(params: {
     };
   }
 
-  // Self-Train Session
   const selfRateMap: Record<GymClientStatus, number> = {
     Member: 100,
     'Non-Member': 150,
@@ -161,7 +190,35 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
   onSuccess,
   onCancel,
 }) => {
-  const eventPresets = outlet.slug === 'events' ? store.getServices(outlet.id) : [];
+  const isTimedOutlet = TIMED_OUTLET_SLUGS.includes(outlet.slug);
+  const isUpfrontLocked = isUpfrontTimedOutlet(outlet.slug);
+  const isSpaceManaged = SPACE_MANAGED_OUTLETS.includes(outlet.slug);
+  const canPayLater = user.role === 'reservations' && !isUpfrontLocked && outlet.slug !== 'events';
+
+  const [spaceOccupancy, setSpaceOccupancy] = useState<SpaceUnitStatus[]>(() =>
+    store.getSpaceOccupancy(outlet.slug)
+  );
+
+  useEffect(() => {
+    const refresh = () => setSpaceOccupancy(store.getSpaceOccupancy(outlet.slug));
+    refresh();
+    const unsub = store.subscribe(refresh);
+    const interval = window.setInterval(refresh, 5000);
+    return () => {
+      unsub();
+      window.clearInterval(interval);
+    };
+  }, [outlet.slug]);
+
+  const availableUnits = useMemo(
+    () => spaceOccupancy.filter((u) => u.status === 'available').map((u) => u.unitName),
+    [spaceOccupancy]
+  );
+  const occupiedUnits = useMemo(
+    () => spaceOccupancy.filter((u) => u.status === 'occupied'),
+    [spaceOccupancy]
+  );
+  const allUnitsOccupied = isSpaceManaged && availableUnits.length === 0;
 
   const [customerName, setCustomerName] = useState('');
   const [discountApplied, setDiscountApplied] = useState<boolean>(false);
@@ -169,24 +226,34 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
   const [downPaymentAmount, setDownPaymentAmount] = useState<number>(0);
   const [paymentChannel, setPaymentChannel] = useState<PaymentChannel>('QRPh');
   const [cashReceivedBy, setCashReceivedBy] = useState<string>(user.name.split(' (')[0]);
+  const [formError, setFormError] = useState<string | null>(null);
 
-  // Timed outlet countdown timer (minutes)
-  const isTimedOutlet = TIMED_OUTLET_SLUGS.includes(outlet.slug);
   const [timerMinutes, setTimerMinutes] = useState<number>(outlet.slug === 'ktv' ? 180 : 60);
 
   // 1. Billiards
-  const [billiardsPlace, setBilliardsPlace] = useState<BilliardsPlace>('Without Aircon (₱200/hr)');
+  const [billiardsPlace, setBilliardsPlace] = useState<BilliardsPlace>(
+    () => (store.getAvailableUnits('billiards')[0] as BilliardsPlace) || 'Without Aircon (₱200/hr)'
+  );
   const [billiardsHours, setBilliardsHours] = useState<number>(1);
 
   // 2. Pickleball
-  const [court, setCourt] = useState<'Al Fresco (Ground Floor)' | 'Indoor (2nd Floor)'>('Al Fresco (Ground Floor)');
+  const [court, setCourt] = useState<'Al Fresco (Ground Floor)' | 'Indoor (2nd Floor)'>(
+    () =>
+      (store.getAvailableUnits('pickleball')[0] as
+        | 'Al Fresco (Ground Floor)'
+        | 'Indoor (2nd Floor)') || 'Al Fresco (Ground Floor)'
+  );
   const [pax, setPax] = useState<number>(2);
   const [pickleHours, setPickleHours] = useState<number>(1);
   const [paddleRent, setPaddleRent] = useState<number>(2);
   const [ballRent, setBallRent] = useState<number>(1);
 
   // 3. Table Tennis
-  const [ttTable, setTtTable] = useState<'Table 1' | 'Table 2' | 'Table 3'>('Table 1');
+  const [ttTable, setTtTable] = useState<'Table 1' | 'Table 2' | 'Table 3'>(
+    () =>
+      (store.getAvailableUnits('tabletennis')[0] as 'Table 1' | 'Table 2' | 'Table 3') ||
+      'Table 1'
+  );
   const [ttHours, setTtHours] = useState<number>(1);
 
   // 4. Parking
@@ -198,7 +265,9 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
   const [isCheckedInGuest, setIsCheckedInGuest] = useState<boolean>(false);
 
   // 5. KTV
-  const [ktvRoom, setKtvRoom] = useState<KtvRoomChoice>('Room 1');
+  const [ktvRoom, setKtvRoom] = useState<KtvRoomChoice>(
+    () => (store.getAvailableUnits('ktv')[0] as KtvRoomChoice) || 'Room 1'
+  );
   const [ktvPackageType, setKtvPackageType] = useState<KtvPackageType>('KTV 1 & 2 Package');
   const [ktvPax, setKtvPax] = useState<number>(12);
   const [ktvHours, setKtvHours] = useState<number>(3);
@@ -209,31 +278,73 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
   const [children, setChildren] = useState<number>(1);
   const [visitDay, setVisitDay] = useState<string>('Wednesday');
 
-  // 7. Hostel
-  const [roomType, setRoomType] = useState<HostelRoomType>('2 Single Bed');
+  // 7. Hostel (with checkInTime / checkOutTime)
+  const todayManila = getManilaTodayDateString();
+  const [roomType, setRoomType] = useState<HostelRoomType>(
+    () => (store.getAvailableUnits('hostel')[0] as HostelRoomType) || '2 Single Bed'
+  );
   const [bookingSource, setBookingSource] = useState<'Walk-in' | 'Agoda' | 'Traveloka'>('Walk-in');
-  const [checkIn, setCheckIn] = useState<string>(new Date().toISOString().split('T')[0]);
-  const [checkOut, setCheckOut] = useState<string>(new Date(Date.now() + 86400_000).toISOString().split('T')[0]);
+  const [checkIn, setCheckIn] = useState<string>(todayManila);
+  const [checkInTime, setCheckInTime] = useState<string>('14:00');
+  const [checkOut, setCheckOut] = useState<string>(
+    new Date(Date.now() + 86400_000).toISOString().split('T')[0]
+  );
+  const [checkOutTime, setCheckOutTime] = useState<string>('12:00');
   const [amenities, setAmenities] = useState<string>('Swimming pool');
 
-  // 8. Events (unchanged form behavior)
-  const [selectedEventPresetId, setSelectedEventPresetId] = useState<string>(eventPresets[0]?.id || '');
-  const [eventServiceName, setEventServiceName] = useState<string>(
-    eventPresets[0]?.name || 'Pre-Christmas / Year-End Party Hall'
+  // 8. Events & Location Rentals (Revision 004 Rework — 11 inputs + PDF Contract + ₱0.00 record)
+  const [contactPerson, setContactPerson] = useState<string>('');
+  const [eventPax, setEventPax] = useState<number>(40);
+  const [mobileNumber, setMobileNumber] = useState<string>('');
+  const [emailAddress, setEmailAddress] = useState<string>('');
+  const [eventTitle, setEventTitle] = useState<string>('');
+  const [timeRangeStart, setTimeRangeStart] = useState<string>('18:00');
+  const [timeRangeEnd, setTimeRangeEnd] = useState<string>('22:00');
+  const [specificTimeStart, setSpecificTimeStart] = useState<string>('18:00');
+  const [eventDate, setEventDate] = useState<string>(todayManila);
+  const [eventVenue, setEventVenue] = useState<EventsVenueChoice>('Dine-in Area');
+  const [eventCategory, setEventCategory] = useState<string>('Private Function');
+  const [fnbItemsRaw, setFnbItemsRaw] = useState<string>(
+    'Barkada Platter, Crispy Pata, Pitchers of Iced Tea'
   );
-  const [eventType, setEventType] = useState<string>('Pre-Christmas Party');
-  const [eventDate, setEventDate] = useState<string>(new Date().toISOString().split('T')[0]);
-  const [headcount, setHeadcount] = useState<number>(60);
-  const [spaceReserved, setSpaceReserved] = useState<string>('Grand Function Terrace');
-  const [eventsAmount, setEventsAmount] = useState<number>(eventPresets[0]?.defaultPrice || 25000);
 
-  // 9. Gym (Optimal Cascaded Form)
+  // 9. Gym
   const [age, setAge] = useState<number>(24);
-  const [membershipStart, setMembershipStart] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [membershipStart, setMembershipStart] = useState<string>(todayManila);
   const [gymCategory, setGymCategory] = useState<GymServiceCategory>('Per-Session Training');
   const [gymMonthlyOption, setGymMonthlyOption] = useState<GymMonthlyOption>('Monthly Unlimited');
   const [gymSessionProgram, setGymSessionProgram] = useState<GymSessionProgram>('Boxing');
   const [gymClientStatus, setGymClientStatus] = useState<GymClientStatus>('Member');
+
+  // Custom generic outlet amount
+  const [customAmount, setCustomAmount] = useState<number>(500);
+
+  // Sync selected space unit if live availability changes
+  useEffect(() => {
+    if (availableUnits.length === 0) return;
+    if (outlet.slug === 'pickleball' && !availableUnits.includes(court)) {
+      setCourt(availableUnits[0] as 'Al Fresco (Ground Floor)' | 'Indoor (2nd Floor)');
+    }
+    if (outlet.slug === 'billiards' && !availableUnits.includes(billiardsPlace)) {
+      setBilliardsPlace(availableUnits[0] as BilliardsPlace);
+    }
+    if (outlet.slug === 'tabletennis' && !availableUnits.includes(ttTable)) {
+      setTtTable(availableUnits[0] as 'Table 1' | 'Table 2' | 'Table 3');
+    }
+    if (outlet.slug === 'ktv' && !availableUnits.includes(ktvRoom)) {
+      setKtvRoom(availableUnits[0] as KtvRoomChoice);
+    }
+    if (outlet.slug === 'hostel' && !availableUnits.includes(roomType)) {
+      setRoomType(availableUnits[0] as HostelRoomType);
+    }
+  }, [outlet.slug, availableUnits, court, billiardsPlace, ttTable, ktvRoom, roomType]);
+
+  // Enforce Full Payment when upfront locked
+  useEffect(() => {
+    if (isUpfrontLocked && paymentArrangement !== 'Full Payment') {
+      setPaymentArrangement('Full Payment');
+    }
+  }, [isUpfrontLocked, paymentArrangement]);
 
   const autoDateTime = new Date().toLocaleString('en-US', {
     month: 'short',
@@ -243,7 +354,6 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
     minute: '2-digit',
   });
 
-  // Compute hostel nights dynamically from check-in & check-out
   const numberOfNights = useMemo(() => {
     const start = new Date(checkIn).getTime();
     const end = new Date(checkOut).getTime();
@@ -251,7 +361,6 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
     return Math.max(1, Math.round((end - start) / 86400_000));
   }, [checkIn, checkOut]);
 
-  // Gym Pricing Derivation
   const gymPricing = useMemo(
     () =>
       computeGymPricing({
@@ -263,7 +372,15 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
     [gymCategory, gymMonthlyOption, gymSessionProgram, gymClientStatus]
   );
 
-  // Real-time Selling Price, Service Label, and Hourly Rate derivation
+  const parsedFnbItems = useMemo(
+    () =>
+      fnbItemsRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    [fnbItemsRaw]
+  );
+
   const computed = useMemo(() => {
     switch (outlet.slug) {
       case 'billiards': {
@@ -279,7 +396,8 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
         const p = Math.max(1, pax);
         const h = Math.max(1, pickleHours);
         const hourlyRate = 150 * p;
-        const sellingPrice = hourlyRate * h + Math.max(0, paddleRent) * 100 + Math.max(0, ballRent) * 50;
+        const sellingPrice =
+          hourlyRate * h + Math.max(0, paddleRent) * 100 + Math.max(0, ballRent) * 50;
         return {
           sellingPrice,
           hourlyRate,
@@ -333,7 +451,9 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
       }
       case 'pool': {
         const sellingPrice =
-          poolGuestType === 'Hotel Guest' ? 0 : Math.max(0, adults) * 300 + Math.max(0, children) * 150;
+          poolGuestType === 'Hotel Guest'
+            ? 0
+            : Math.max(0, adults) * 300 + Math.max(0, children) * 150;
         return {
           sellingPrice,
           hourlyRate: null,
@@ -362,14 +482,14 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
       }
       case 'events': {
         return {
-          sellingPrice: Math.max(0, eventsAmount),
+          sellingPrice: 0,
           hourlyRate: null,
-          serviceLabel: eventServiceName || eventType,
+          serviceLabel: `${eventVenue} · ${eventTitle.trim() || 'Event Contract'} (${eventPax} pax)`,
         };
       }
       default: {
         return {
-          sellingPrice: Math.max(0, eventsAmount),
+          sellingPrice: Math.max(0, customAmount),
           hourlyRate: null,
           serviceLabel: `${outlet.name} Service`,
         };
@@ -403,37 +523,110 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
     numberOfNights,
     bookingSource,
     gymPricing,
-    eventsAmount,
-    eventServiceName,
-    eventType,
+    eventVenue,
+    eventTitle,
+    eventPax,
+    customAmount,
   ]);
 
-  const { discount, totalAmount } = calculateDiscountBreakdown(computed.sellingPrice, discountApplied);
+  const { discount, totalAmount } = calculateDiscountBreakdown(
+    computed.sellingPrice,
+    outlet.slug === 'events' ? false : discountApplied
+  );
 
   const clampedDownPayment =
     paymentArrangement === 'Down Payment'
       ? Math.min(totalAmount, Math.max(0, downPaymentAmount))
+      : paymentArrangement === 'Pay Later'
+      ? 0
       : paymentChannel === 'Cash'
       ? totalAmount
       : 0;
 
   const balanceDue = Math.max(0, Math.round((totalAmount - clampedDownPayment) * 100) / 100);
   const willBePaidImmediately =
-    totalAmount === 0 || (paymentChannel === 'Cash' && paymentArrangement === 'Full Payment');
+    outlet.slug !== 'events' &&
+    paymentArrangement !== 'Pay Later' &&
+    (totalAmount === 0 ||
+      (paymentChannel === 'Cash' && paymentArrangement === 'Full Payment' && !isUpfrontLocked));
 
-  const handleApplyEventPreset = (presetId: string) => {
-    setSelectedEventPresetId(presetId);
-    const found = eventPresets.find((p) => p.id === presetId);
-    if (!found) return;
-    setEventServiceName(found.name);
-    setEventsAmount(found.defaultPrice);
-    if (found.presetFields?.eventType) setEventType(found.presetFields.eventType);
-    if (found.presetFields?.headcount) setHeadcount(found.presetFields.headcount);
-    if (found.presetFields?.spaceReserved) setSpaceReserved(found.presetFields.spaceReserved);
+  const handleDownloadEventContract = () => {
+    setFormError(null);
+    if (!contactPerson.trim() || !eventTitle.trim()) {
+      setFormError('Please enter Contact Person and Event Title before downloading the contract.');
+      return;
+    }
+    if (emailAddress.trim() && !isValidEmail(emailAddress)) {
+      setFormError('Please enter a valid Email Address.');
+      return;
+    }
+    downloadEventContractPdf({
+      contactPerson: contactPerson.trim(),
+      pax: Math.max(1, eventPax),
+      mobileNumber: mobileNumber.trim() || '—',
+      emailAddress: emailAddress.trim() || '—',
+      eventTitle: eventTitle.trim(),
+      timeRangeStart,
+      timeRangeEnd,
+      specificTimeStart,
+      eventDate,
+      venue: eventVenue,
+      category: eventCategory,
+      fnbItems: parsedFnbItems,
+      handledBy: user.name,
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+
+    if (allUnitsOccupied) {
+      setFormError('All units/rooms for this outlet are currently occupied.');
+      return;
+    }
+
+    if (outlet.slug === 'events') {
+      if (!contactPerson.trim() || !eventTitle.trim() || !mobileNumber.trim()) {
+        setFormError('Contact Person, Event Title, and Mobile Number are required.');
+        return;
+      }
+      if (!isValidEmail(emailAddress)) {
+        setFormError('Please enter a valid email address for the event contract.');
+        return;
+      }
+
+      const createdEventTx = store.createTransaction({
+        outletSlug: 'events',
+        outletName: outlet.name,
+        outletService: computed.serviceLabel,
+        customerName: contactPerson.trim(),
+        employeeHandler: user.name,
+        employeeId: user.id,
+        cashReceivedBy: null,
+        transactionAmount: 0,
+        discountApplied: false,
+        paymentArrangement: 'Pay Later',
+        paymentChannel: 'Cash',
+        childTableData: {
+          contactPerson: contactPerson.trim(),
+          pax: Math.max(1, eventPax),
+          mobileNumber: mobileNumber.trim(),
+          emailAddress: emailAddress.trim(),
+          eventTitle: eventTitle.trim(),
+          timeRangeStart,
+          timeRangeEnd,
+          specificTimeStart,
+          eventDate,
+          venue: eventVenue,
+          category: eventCategory,
+          fnbItems: parsedFnbItems,
+          fnbItemsRaw,
+        },
+      });
+      onSuccess(createdEventTx.transactionID, 'Cash', 'Pay Later');
+      return;
+    }
 
     let childData: Record<string, any> = {};
     switch (outlet.slug) {
@@ -484,8 +677,8 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
       case 'pool':
         childData = {
           guestType: poolGuestType,
-          adults: poolGuestType === 'Hotel Guest' ? adults : Math.max(0, adults),
-          children: poolGuestType === 'Hotel Guest' ? children : Math.max(0, children),
+          adults: Math.max(0, adults),
+          children: Math.max(0, children),
           isHostelGuest: poolGuestType === 'Hotel Guest',
           visitDay,
         };
@@ -496,7 +689,9 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
           roomRatePerNight: (computed as any).rate || 1680,
           bookingSource,
           checkIn,
+          checkInTime,
           checkOut,
+          checkOutTime,
           numberOfNights,
           amenities,
           vatIncluded: true,
@@ -514,18 +709,15 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
           inclusions: gymPricing.inclusions,
         };
         break;
-      case 'events':
-        childData = {
-          eventType,
-          eventDate,
-          headcount,
-          spaceReserved,
-        };
-        break;
       default:
         childData = { notes: `${outlet.name} entry` };
         break;
     }
+
+    const effectiveArrangement: PaymentArrangement = isUpfrontLocked
+      ? 'Full Payment'
+      : paymentArrangement;
+    const deferCashSettlement = isUpfrontLocked && paymentChannel === 'Cash';
 
     const createdTx = store.createTransaction({
       outletSlug: outlet.slug,
@@ -537,18 +729,25 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
           : customerName.trim() || 'Walk-in Guest',
       employeeHandler: user.name,
       employeeId: user.id,
-      cashReceivedBy: paymentChannel === 'Cash' ? cashReceivedBy.trim() || user.name : null,
+      cashReceivedBy:
+        effectiveArrangement === 'Pay Later'
+          ? null
+          : paymentChannel === 'Cash'
+          ? cashReceivedBy.trim() || user.name
+          : null,
       transactionAmount: computed.sellingPrice,
       discountApplied,
-      paymentArrangement,
+      paymentArrangement: effectiveArrangement,
       paymentChannel,
-      downPaymentAmount: paymentArrangement === 'Down Payment' ? clampedDownPayment : undefined,
+      downPaymentAmount:
+        effectiveArrangement === 'Down Payment' ? clampedDownPayment : undefined,
+      deferCashSettlement,
       hourlyRate: computed.hourlyRate,
       timerDurationMinutes: isTimedOutlet ? Math.max(1, timerMinutes) : null,
       childTableData: childData,
     });
 
-    onSuccess(createdTx.transactionID, paymentChannel, paymentArrangement);
+    onSuccess(createdTx.transactionID, paymentChannel, effectiveArrangement);
   };
 
   return (
@@ -557,7 +756,7 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
       <div className="flex items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
-            Create transaction
+            {outlet.slug === 'events' ? 'Book event & location contract' : 'Create transaction'}
           </h1>
           <p className="text-xs text-gray-500 mt-0.5">
             {OUTLET_FORM_SUBTITLES[outlet.slug] || `New ${outlet.name} transaction`}
@@ -572,920 +771,1198 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
         </button>
       </div>
 
-      <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Card: Transaction details */}
-        <div className="lg:col-span-8 bg-white rounded-2xl p-6 border border-gray-200/90 space-y-5">
-          <h2 className="text-sm font-bold text-[#1A1A1A]">Transaction details</h2>
-
-          {/* Events-only Preset Dropdown (Forms remain unchanged for Events) */}
-          {outlet.slug === 'events' && eventPresets.length > 0 && (
-            <div>
-              <label className="block text-xs font-semibold text-gray-600 mb-1.5">
-                Preset service
-              </label>
-              <div className="relative">
-                <select
-                  value={selectedEventPresetId}
-                  onChange={(e) => handleApplyEventPreset(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-medium text-[#1A1A1A] bg-white appearance-none pr-9 focus:border-[#1A1A1A] outline-none cursor-pointer"
-                >
-                  {eventPresets.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} (₱{p.defaultPrice.toLocaleString()})
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-4 h-4 text-gray-400 absolute right-3 top-3 pointer-events-none" />
-              </div>
-            </div>
-          )}
-
-          {/* Row 1: Customer Name or Plate Number + Primary Field */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {outlet.slug === 'parking' ? (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">
-                  Vehicle plate number *
-                </label>
-                <input
-                  type="text"
-                  value={plateNumber}
-                  onChange={(e) => setPlateNumber(e.target.value.toUpperCase())}
-                  placeholder="ABC-1234"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-mono text-[#1A1A1A] uppercase outline-none focus:border-[#1A1A1A]"
-                  required
-                />
-              </div>
-            ) : (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">
-                  Customer name *
-                </label>
-                <input
-                  type="text"
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  placeholder="Maria Santos"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] outline-none focus:border-[#1A1A1A]"
-                  required
-                />
-              </div>
-            )}
-
-            {/* Outlet-Specific Primary Selector */}
-            {outlet.slug === 'billiards' && (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">Place</label>
-                <select
-                  value={billiardsPlace}
-                  onChange={(e) => setBilliardsPlace(e.target.value as BilliardsPlace)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none"
-                >
-                  <option value="Without Aircon (₱200/hr)">200 per hour (without aircon)</option>
-                  <option value="With Aircon (₱400/hr)">400 per hour (with aircon)</option>
-                </select>
-              </div>
-            )}
-
-            {outlet.slug === 'pickleball' && (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">Court</label>
-                <select
-                  value={court}
-                  onChange={(e) => setCourt(e.target.value as any)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none"
-                >
-                  <option value="Al Fresco (Ground Floor)">Al fresco · Ground floor</option>
-                  <option value="Indoor (2nd Floor)">Indoor · 2nd floor</option>
-                </select>
-              </div>
-            )}
-
-            {outlet.slug === 'tabletennis' && (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">Table</label>
-                <select
-                  value={ttTable}
-                  onChange={(e) => setTtTable(e.target.value as any)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none"
-                >
-                  <option value="Table 1">Table 1 (₱250/hr)</option>
-                  <option value="Table 2">Table 2 (₱250/hr)</option>
-                  <option value="Table 3">Table 3 (₱250/hr)</option>
-                </select>
-              </div>
-            )}
-
-            {outlet.slug === 'parking' && (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">Vehicle type</label>
-                <select
-                  value={vehicleType}
-                  onChange={(e) => setVehicleType(e.target.value as ParkingVehicleType)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none"
-                >
-                  <option value="Car">Car (4 wheels · ₱50)</option>
-                  <option value="Van">Van (4 wheels · ₱50)</option>
-                  <option value="Truck">Truck (4 wheels · ₱50)</option>
-                  <option value="Tricycle">Tricycle (2 wheels · ₱30)</option>
-                  <option value="Motorcycle">Motorcycle (2 wheels · ₱30)</option>
-                  <option value="Others">Others</option>
-                </select>
-              </div>
-            )}
-
-            {outlet.slug === 'ktv' && (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">Room</label>
-                <select
-                  value={ktvRoom}
-                  onChange={(e) => setKtvRoom(e.target.value as KtvRoomChoice)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none"
-                >
-                  <option value="Room 1">Room 1</option>
-                  <option value="Room 2">Room 2</option>
-                  <option value="Room 3">Room 3</option>
-                  <option value="Room 4">Room 4</option>
-                </select>
-              </div>
-            )}
-
-            {outlet.slug === 'pool' && (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">Guest type</label>
-                <div className="flex p-1 bg-gray-100 rounded-xl gap-1">
-                  {(['Walk-in', 'Hotel Guest'] as const).map((gt) => (
-                    <button
-                      key={gt}
-                      type="button"
-                      onClick={() => setPoolGuestType(gt)}
-                      className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        poolGuestType === gt ? 'bg-white text-[#1A1A1A] shadow-2xs' : 'text-gray-600'
-                      }`}
-                    >
-                      {gt === 'Hotel Guest' ? 'Hotel guest (free)' : 'Walk-in'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {outlet.slug === 'hostel' && (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">Room type</label>
-                <select
-                  value={roomType}
-                  onChange={(e) => setRoomType(e.target.value as HostelRoomType)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none"
-                >
-                  <option value="2 Single Bed">2 Single Bed (₱1,680 / night)</option>
-                  <option value="Queen Size Bed">Queen Size Bed (₱2,800 / night)</option>
-                  <option value="King Size Bed">King Size Bed (₱3,136 / night)</option>
-                  <option value="Suite Room - Overlooking">Suite Room - Overlooking (₱4,480 / night)</option>
-                </select>
-              </div>
-            )}
-
-            {outlet.slug === 'gym' && (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">Age</label>
-                <input
-                  type="number"
-                  min="10"
-                  max="95"
-                  value={age}
-                  onChange={(e) => setAge(Number(e.target.value))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] tabular-nums outline-none"
-                />
-              </div>
-            )}
-
-            {outlet.slug === 'events' && (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">Event type</label>
-                <select
-                  value={eventType}
-                  onChange={(e) => setEventType(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none"
-                >
-                  <option value="Corporate Event">Corporate event</option>
-                  <option value="Pre-Christmas Party">Pre-Christmas party</option>
-                  <option value="Concert">Concert</option>
-                  <option value="TV Show Location">TV show location</option>
-                  <option value="Indie Film Shoot">Indie film shoot</option>
-                  <option value="Commercial Shoot">Commercial shoot</option>
-                </select>
-              </div>
-            )}
+      {allUnitsOccupied && (
+        <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-900 text-xs font-semibold flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" />
+          <div>
+            All {outlet.name} units are currently occupied. Finish or stop an active timer/stay
+            before creating a new booking.
           </div>
+        </div>
+      )}
 
-          {/* Outlet-Specific Rows */}
-          {outlet.slug === 'billiards' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Hours</label>
-                <input
-                  type="number"
-                  min="1"
-                  max="24"
-                  value={billiardsHours}
-                  onChange={(e) => {
-                    const h = Math.max(1, Number(e.target.value));
-                    setBilliardsHours(h);
-                    setTimerMinutes(h * 60);
-                  }}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-bold tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1 flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5 text-gray-400" />
-                  Countdown timer (minutes)
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  max="1440"
-                  value={timerMinutes}
-                  onChange={(e) => setTimerMinutes(Math.max(1, Number(e.target.value)))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-mono font-bold tabular-nums"
-                />
-              </div>
-            </div>
-          )}
+      {isSpaceManaged && occupiedUnits.length > 0 && !allUnitsOccupied && (
+        <div className="p-3.5 rounded-xl bg-[#FFE27A]/45 border border-[#1A1A1A]/15 text-xs text-[#1A1A1A] flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span className="font-bold">Currently occupied (filtered from selector):</span>
+          {occupiedUnits.map((u) => (
+            <span key={u.unitName} className="font-mono text-[11px] text-[#1A1A1A]/85">
+              {u.unitName} ({u.occupiedBy || 'Guest'}
+              {u.endsAt ? ` · ${formatTimerEndManila(u.endsAt)}` : ''})
+            </span>
+          ))}
+        </div>
+      )}
 
-          {outlet.slug === 'pickleball' && (
+      {formError && (
+        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+          {formError}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Left Card */}
+        <div className="lg:col-span-8 bg-white rounded-2xl p-6 border border-gray-200/90 space-y-5">
+          <h2 className="text-sm font-bold text-[#1A1A1A]">
+            {outlet.slug === 'events' ? 'Event contract details (11 required specs)' : 'Transaction details'}
+          </h2>
+
+          {/* EVENTS REWORKED FORM (Revision 004) */}
+          {outlet.slug === 'events' ? (
             <div className="space-y-4">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">
-                    Pax (₱150/hr)
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    1. Contact person *
+                  </label>
+                  <input
+                    type="text"
+                    value={contactPerson}
+                    onChange={(e) => setContactPerson(e.target.value)}
+                    placeholder="Full name of client"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] outline-none focus:border-[#1A1A1A]"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    2. Number of pax *
                   </label>
                   <input
                     type="number"
                     min="1"
-                    max="16"
-                    value={pax}
-                    onChange={(e) => setPax(Math.max(1, Number(e.target.value)))}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                    max="1000"
+                    value={eventPax}
+                    onChange={(e) => setEventPax(Math.max(1, Number(e.target.value)))}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-bold tabular-nums outline-none focus:border-[#1A1A1A]"
+                    required
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Hours</label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="12"
-                    value={pickleHours}
-                    onChange={(e) => {
-                      const h = Math.max(1, Number(e.target.value));
-                      setPickleHours(h);
-                      setTimerMinutes(h * 60);
-                    }}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">
-                    Paddle rent (₱100)
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    3. Mobile number *
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    value={paddleRent}
-                    onChange={(e) => setPaddleRent(Math.max(0, Number(e.target.value)))}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                    type="tel"
+                    value={mobileNumber}
+                    onChange={(e) => setMobileNumber(e.target.value)}
+                    placeholder="0917-000-0000"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-mono text-[#1A1A1A] outline-none focus:border-[#1A1A1A]"
+                    required
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">
-                    Ball rent (₱50)
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    4. Email address *
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    value={ballRent}
-                    onChange={(e) => setBallRent(Math.max(0, Number(e.target.value)))}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                    type="email"
+                    value={emailAddress}
+                    onChange={(e) => setEmailAddress(e.target.value)}
+                    placeholder="client@company.com"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] outline-none focus:border-[#1A1A1A]"
+                    required
                   />
                 </div>
               </div>
-              <div className="sm:w-1/2">
-                <label className="block text-xs font-semibold text-gray-600 mb-1 flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5 text-gray-400" />
-                  Countdown timer (minutes)
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  max="1440"
-                  value={timerMinutes}
-                  onChange={(e) => setTimerMinutes(Math.max(1, Number(e.target.value)))}
-                  className="w-full px-3.5 py-2 rounded-xl border border-gray-300 text-xs font-mono font-bold tabular-nums"
-                />
-              </div>
-            </div>
-          )}
 
-          {outlet.slug === 'tabletennis' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">
-                  Hours (₱250/hr)
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  max="12"
-                  value={ttHours}
-                  onChange={(e) => {
-                    const h = Math.max(1, Number(e.target.value));
-                    setTtHours(h);
-                    setTimerMinutes(h * 60);
-                  }}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-bold tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1 flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5 text-gray-400" />
-                  Countdown timer (minutes)
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  max="1440"
-                  value={timerMinutes}
-                  onChange={(e) => setTimerMinutes(Math.max(1, Number(e.target.value)))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-mono font-bold tabular-nums"
-                />
-              </div>
-            </div>
-          )}
-
-          {outlet.slug === 'parking' && (
-            <div className="space-y-4">
-              {vehicleType === 'Others' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-[#F7F7F7] border border-gray-200">
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 mb-1">
-                      Vehicle name *
-                    </label>
-                    <input
-                      type="text"
-                      value={customVehicleName}
-                      onChange={(e) => setCustomVehicleName(e.target.value)}
-                      placeholder="e.g. Electric Trike / ATV"
-                      className="w-full px-3 py-2 rounded-xl border border-gray-300 bg-white text-xs text-[#1A1A1A] outline-none"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 mb-1">
-                      Number of wheels
-                    </label>
-                    <select
-                      value={customWheels}
-                      onChange={(e) => setCustomWheels(Number(e.target.value) === 2 ? 2 : 4)}
-                      className="w-full px-3 py-2 rounded-xl border border-gray-300 bg-white text-xs text-[#1A1A1A] outline-none"
-                    >
-                      <option value={2}>2 Wheels (₱30)</option>
-                      <option value={4}>4 Wheels (₱50)</option>
-                    </select>
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Parking type</label>
-                  <div className="flex p-1 bg-gray-100 rounded-xl gap-1">
-                    {(['Day', 'Night', 'Overnight'] as const).map((pt) => (
-                      <button
-                        key={pt}
-                        type="button"
-                        onClick={() => setParkingType(pt)}
-                        className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                          parkingType === pt ? 'bg-white text-[#1A1A1A] shadow-2xs' : 'text-gray-600'
-                        }`}
-                      >
-                        {pt}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Client status</label>
-                  <div className="flex p-1 bg-gray-100 rounded-xl gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setIsCheckedInGuest(false)}
-                      className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        !isCheckedInGuest ? 'bg-white text-[#1A1A1A] shadow-2xs' : 'text-gray-600'
-                      }`}
-                    >
-                      Outsider
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsCheckedInGuest(true)}
-                      className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        isCheckedInGuest ? 'bg-white text-[#1A1A1A] shadow-2xs' : 'text-gray-600'
-                      }`}
-                    >
-                      Checked in (₱0.00)
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {outlet.slug === 'ktv' && (
-            <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">Package</label>
-                <select
-                  value={ktvPackageType}
-                  onChange={(e) => {
-                    const pkg = e.target.value as KtvPackageType;
-                    setKtvPackageType(pkg);
-                    if (pkg === 'KTV 1 & 2 Package') {
-                      setKtvHours(3);
-                      setKtvPax(12);
-                      setTimerMinutes(180);
-                    } else if (pkg === 'KTV Suite 4 Package') {
-                      setKtvHours(3);
-                      setKtvPax(22);
-                      setTimerMinutes(180);
-                    } else {
-                      setKtvHours(1);
-                      setTimerMinutes(60);
-                    }
-                  }}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none"
-                >
-                  <option value="KTV 1 & 2 Package">
-                    KTV 1 &amp; 2 - 3 hours (1000 pesos per hour) + 5000 pesos consumable 10-15 pax
-                  </option>
-                  <option value="KTV Suite 4 Package">
-                    KTV suite 4 - 3 hours (1000 pesos per hour) + 15000 consumable 20-25 pax
-                  </option>
-                  <option value="Custom Hourly">Custom hourly reservation (₱1,000/hr)</option>
-                </select>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Pax</label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="40"
-                    value={ktvPax}
-                    onChange={(e) => setKtvPax(Math.max(1, Number(e.target.value)))}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">
-                    Hours (₱1,000/hr)
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    5. Event title *
                   </label>
                   <input
-                    type="number"
-                    min="1"
-                    max="24"
-                    value={ktvHours}
-                    onChange={(e) => {
-                      const h = Math.max(1, Number(e.target.value));
-                      setKtvHours(h);
-                      setTimerMinutes(h * 60);
-                    }}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                    type="text"
+                    value={eventTitle}
+                    onChange={(e) => setEventTitle(e.target.value)}
+                    placeholder="e.g. Antipolo Tech Year-End Dinner"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] outline-none focus:border-[#1A1A1A]"
+                    required
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1 flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5 text-gray-400" />
-                    Timer (minutes)
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    8. Event date *
                   </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="1440"
-                    value={timerMinutes}
-                    onChange={(e) => setTimerMinutes(Math.max(1, Number(e.target.value)))}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs font-mono font-bold tabular-nums"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {outlet.slug === 'pool' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Adults (₱300/head)</label>
-                <input
-                  type="number"
-                  min="0"
-                  value={adults}
-                  onChange={(e) => setAdults(Math.max(0, Number(e.target.value)))}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Children (₱150/head)</label>
-                <input
-                  type="number"
-                  min="0"
-                  value={children}
-                  onChange={(e) => setChildren(Math.max(0, Number(e.target.value)))}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Visit day</label>
-                <select
-                  value={visitDay}
-                  onChange={(e) => setVisitDay(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white"
-                >
-                  <option value="Monday">Monday</option>
-                  <option value="Tuesday">Tuesday</option>
-                  <option value="Wednesday">Wednesday</option>
-                  <option value="Thursday">Thursday</option>
-                  <option value="Weekend (Hotel Guest)">Weekend (Hotel Guest)</option>
-                </select>
-              </div>
-            </div>
-          )}
-
-          {outlet.slug === 'hostel' && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Booking source</label>
-                  <select
-                    value={bookingSource}
-                    onChange={(e) => setBookingSource(e.target.value as any)}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white"
-                  >
-                    <option value="Walk-in">Walk in</option>
-                    <option value="Agoda">Agoda</option>
-                    <option value="Traveloka">Traveloka</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Check-in date</label>
                   <input
                     type="date"
-                    value={checkIn}
-                    onChange={(e) => setCheckIn(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Check-out date</label>
-                  <input
-                    type="date"
-                    value={checkOut}
-                    min={checkIn}
-                    onChange={(e) => setCheckOut(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs"
+                    value={eventDate}
+                    onChange={(e) => setEventDate(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs outline-none focus:border-[#1A1A1A]"
+                    required
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">
-                    Amenities (customer record only, ₱0 impact)
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    6a. Time range start *
+                  </label>
+                  <input
+                    type="time"
+                    value={timeRangeStart}
+                    onChange={(e) => setTimeRangeStart(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-gray-300 text-xs tabular-nums"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    6b. Time range end *
+                  </label>
+                  <input
+                    type="time"
+                    value={timeRangeEnd}
+                    onChange={(e) => setTimeRangeEnd(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-gray-300 text-xs tabular-nums"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    7. Specific call time start *
+                  </label>
+                  <input
+                    type="time"
+                    value={specificTimeStart}
+                    onChange={(e) => setSpecificTimeStart(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-gray-300 text-xs tabular-nums"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    9. Venue / space *
                   </label>
                   <select
-                    value={amenities}
-                    onChange={(e) => setAmenities(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white"
+                    value={eventVenue}
+                    onChange={(e) => setEventVenue(e.target.value as EventsVenueChoice)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs bg-white text-[#1A1A1A]"
                   >
-                    {HOSTEL_AMENITIES.map((am) => (
-                      <option key={am} value={am}>
-                        {am}
+                    {EVENTS_VENUES.map((v) => (
+                      <option key={v} value={v}>
+                        {v}
                       </option>
                     ))}
                   </select>
                 </div>
-                <div className="px-3.5 py-2 rounded-xl bg-[#F7F7F7] border border-gray-200 text-[11px] text-gray-600 flex items-center justify-between">
-                  <span>{numberOfNights} {numberOfNights === 1 ? 'night' : 'nights'} · Inclusive of 12% VAT</span>
-                  <span className="font-bold text-[#1A1A1A]">No service charge</span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {outlet.slug === 'gym' && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Service category</label>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    10. Event category *
+                  </label>
                   <select
-                    value={gymCategory}
-                    onChange={(e) => setGymCategory(e.target.value as GymServiceCategory)}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white font-semibold"
+                    value={eventCategory}
+                    onChange={(e) => setEventCategory(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs bg-white text-[#1A1A1A]"
                   >
-                    <option value="Annual Membership">Annual Membership (₱1,600)</option>
-                    <option value="Monthly Package">Monthly Packages</option>
-                    <option value="Per-Session Training">Per-Session Training</option>
-                    <option value="Self-Train Session">Self Train Session</option>
+                    {EVENTS_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
                   </select>
                 </div>
+              </div>
 
-                {gymCategory === 'Monthly Package' && (
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                  11. F&amp;B items &amp; contract notes (comma-separated)
+                </label>
+                <textarea
+                  rows={2}
+                  value={fnbItemsRaw}
+                  onChange={(e) => setFnbItemsRaw(e.target.value)}
+                  placeholder="e.g. Barkada Platter, Crispy Pata, Pitchers of Iced Tea"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] outline-none focus:border-[#1A1A1A]"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-gray-100 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-[11px] text-gray-500">
+                  Recorded date &amp; time: <span className="font-semibold text-[#1A1A1A]">{autoDateTime}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadEventContract}
+                  className="px-4 py-2 rounded-xl bg-white border border-gray-300 hover:bg-gray-50 text-xs font-bold text-[#1A1A1A] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  Download PDF Contract
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Row 1: Customer Name or Plate Number + Primary Space/Option Field */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {outlet.slug === 'parking' ? (
                   <div>
-                    <label className="block text-xs font-semibold text-gray-600 mb-1">Monthly package</label>
-                    <select
-                      value={gymMonthlyOption}
-                      onChange={(e) => setGymMonthlyOption(e.target.value as GymMonthlyOption)}
-                      className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white"
-                    >
-                      <option value="Monthly Unlimited">Monthly Unlimited (₱3,500)</option>
-                      <option value="12 Sessions Boxing">12 Sessions Boxing (₱2,000)</option>
-                      <option value="12 Sessions Muay Thai">12 Sessions Muay Thai (₱5,000)</option>
-                    </select>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                      Vehicle plate number *
+                    </label>
+                    <input
+                      type="text"
+                      value={plateNumber}
+                      onChange={(e) => setPlateNumber(e.target.value.toUpperCase())}
+                      placeholder="ABC-1234"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-mono text-[#1A1A1A] uppercase outline-none focus:border-[#1A1A1A]"
+                      required
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                      Customer name *
+                    </label>
+                    <input
+                      type="text"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="Maria Santos"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] outline-none focus:border-[#1A1A1A]"
+                      required
+                    />
                   </div>
                 )}
 
-                {gymCategory === 'Per-Session Training' && (
+                {outlet.slug === 'billiards' && (
                   <div>
-                    <label className="block text-xs font-semibold text-gray-600 mb-1">Combat program</label>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                      Available table ({availableUnits.length} free)
+                    </label>
                     <select
-                      value={gymSessionProgram}
-                      onChange={(e) => setGymSessionProgram(e.target.value as GymSessionProgram)}
-                      className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white"
+                      value={availableUnits.includes(billiardsPlace) ? billiardsPlace : ''}
+                      onChange={(e) => setBilliardsPlace(e.target.value as BilliardsPlace)}
+                      disabled={allUnitsOccupied}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none disabled:bg-gray-100"
                     >
-                      <option value="Boxing">Boxing Session</option>
-                      <option value="Muay Thai">Muay Thai Session</option>
-                    </select>
-                  </div>
-                )}
-
-                {(gymCategory === 'Per-Session Training' || gymCategory === 'Self-Train Session') && (
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 mb-1">Client status</label>
-                    <select
-                      value={gymClientStatus}
-                      onChange={(e) => setGymClientStatus(e.target.value as GymClientStatus)}
-                      className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white"
-                    >
-                      <option value="Member">Member</option>
-                      <option value="Non-Member">Non-Member</option>
-                      <option value="Student (Member)">Student (Member)</option>
-                      {gymCategory === 'Per-Session Training' && (
-                        <option value="Student (Non-Member)">Student (Non-Member)</option>
+                      {allUnitsOccupied ? (
+                        <option value="">All billiard tables occupied</option>
+                      ) : (
+                        availableUnits.map((unit) => (
+                          <option key={unit} value={unit}>
+                            {unit}
+                          </option>
+                        ))
                       )}
                     </select>
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Membership start</label>
-                  <input
-                    type="date"
-                    value={membershipStart}
-                    onChange={(e) => setMembershipStart(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs"
-                  />
+                {outlet.slug === 'pickleball' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                      Available court ({availableUnits.length} free)
+                    </label>
+                    <select
+                      value={availableUnits.includes(court) ? court : ''}
+                      onChange={(e) => setCourt(e.target.value as any)}
+                      disabled={allUnitsOccupied}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none disabled:bg-gray-100"
+                    >
+                      {allUnitsOccupied ? (
+                        <option value="">All pickleball courts occupied</option>
+                      ) : (
+                        availableUnits.map((unit) => (
+                          <option key={unit} value={unit}>
+                            {unit}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                )}
+
+                {outlet.slug === 'tabletennis' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                      Available table ({availableUnits.length} free)
+                    </label>
+                    <select
+                      value={availableUnits.includes(ttTable) ? ttTable : ''}
+                      onChange={(e) => setTtTable(e.target.value as any)}
+                      disabled={allUnitsOccupied}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none disabled:bg-gray-100"
+                    >
+                      {allUnitsOccupied ? (
+                        <option value="">All ping-pong tables occupied</option>
+                      ) : (
+                        availableUnits.map((unit) => (
+                          <option key={unit} value={unit}>
+                            {unit} (₱250/hr)
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                )}
+
+                {outlet.slug === 'parking' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                      Vehicle type
+                    </label>
+                    <select
+                      value={vehicleType}
+                      onChange={(e) => setVehicleType(e.target.value as ParkingVehicleType)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none"
+                    >
+                      <option value="Car">Car (4 wheels · ₱50)</option>
+                      <option value="Van">Van (4 wheels · ₱50)</option>
+                      <option value="Truck">Truck (4 wheels · ₱50)</option>
+                      <option value="Tricycle">Tricycle (2 wheels · ₱30)</option>
+                      <option value="Motorcycle">Motorcycle (2 wheels · ₱30)</option>
+                      <option value="Others">Others</option>
+                    </select>
+                  </div>
+                )}
+
+                {outlet.slug === 'ktv' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                      Available KTV room ({availableUnits.length} free)
+                    </label>
+                    <select
+                      value={availableUnits.includes(ktvRoom) ? ktvRoom : ''}
+                      onChange={(e) => setKtvRoom(e.target.value as KtvRoomChoice)}
+                      disabled={allUnitsOccupied}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none disabled:bg-gray-100"
+                    >
+                      {allUnitsOccupied ? (
+                        <option value="">All KTV rooms occupied</option>
+                      ) : (
+                        availableUnits.map((unit) => (
+                          <option key={unit} value={unit}>
+                            {unit}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                )}
+
+                {outlet.slug === 'pool' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                      Guest type
+                    </label>
+                    <div className="flex p-1 bg-gray-100 rounded-xl gap-1">
+                      {(['Walk-in', 'Hotel Guest'] as const).map((gt) => (
+                        <button
+                          key={gt}
+                          type="button"
+                          onClick={() => setPoolGuestType(gt)}
+                          className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                            poolGuestType === gt
+                              ? 'bg-white text-[#1A1A1A] shadow-2xs'
+                              : 'text-gray-600'
+                          }`}
+                        >
+                          {gt === 'Hotel Guest' ? 'Hotel guest (free)' : 'Walk-in'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {outlet.slug === 'hostel' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                      Available room type ({availableUnits.length} free)
+                    </label>
+                    <select
+                      value={availableUnits.includes(roomType) ? roomType : ''}
+                      onChange={(e) => setRoomType(e.target.value as HostelRoomType)}
+                      disabled={allUnitsOccupied}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none disabled:bg-gray-100"
+                    >
+                      {allUnitsOccupied ? (
+                        <option value="">All hostel rooms occupied</option>
+                      ) : (
+                        availableUnits.map((unit) => (
+                          <option key={unit} value={unit}>
+                            {unit} (₱{HOSTEL_ROOM_RATES[unit as HostelRoomType]?.toLocaleString()}{' '}
+                            / night)
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                )}
+
+                {outlet.slug === 'gym' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">Age</label>
+                    <input
+                      type="number"
+                      min="10"
+                      max="95"
+                      value={age}
+                      onChange={(e) => setAge(Number(e.target.value))}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] tabular-nums outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Outlet-Specific Rows */}
+              {outlet.slug === 'billiards' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">Hours</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="24"
+                      value={billiardsHours}
+                      onChange={(e) => {
+                        const h = Math.max(1, Number(e.target.value));
+                        setBilliardsHours(h);
+                        setTimerMinutes(h * 60);
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1 flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5 text-gray-400" />
+                      Countdown timer (minutes)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="1440"
+                      value={timerMinutes}
+                      onChange={(e) => setTimerMinutes(Math.max(1, Number(e.target.value)))}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-mono font-bold tabular-nums"
+                    />
+                  </div>
                 </div>
-              </div>
-
-              {/* Inclusions Readout */}
-              <div className="p-3.5 rounded-xl bg-[#F7F7F7] border border-gray-200/80">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">
-                  Included in {gymPricing.planLabel}
-                </div>
-                <div className="flex flex-wrap gap-x-4 gap-y-1">
-                  {gymPricing.inclusions.map((inc) => (
-                    <span key={inc} className="inline-flex items-center gap-1 text-xs text-[#1A1A1A] font-medium">
-                      <Check className="w-3 h-3 text-emerald-600 shrink-0" />
-                      {inc}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {outlet.slug === 'events' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Event date</label>
-                <input
-                  type="date"
-                  value={eventDate}
-                  onChange={(e) => setEventDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Headcount</label>
-                <input
-                  type="number"
-                  min="1"
-                  value={headcount}
-                  onChange={(e) => setHeadcount(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Space reserved</label>
-                <input
-                  type="text"
-                  value={spaceReserved}
-                  onChange={(e) => setSpaceReserved(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs"
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Universal Discount (Yes / No) + Payment Arrangement (Full / Down Payment) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 border-t border-gray-100">
-            <div>
-              <label className="block text-xs font-semibold text-gray-600 mb-1.5">
-                Discount (20% SC/PWD · ÷ 1.12 × 0.80)
-              </label>
-              <div className="inline-flex p-1 bg-gray-100 rounded-xl gap-1 w-full sm:w-auto">
-                <button
-                  type="button"
-                  onClick={() => setDiscountApplied(false)}
-                  className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                    !discountApplied ? 'bg-white text-[#1A1A1A] shadow-2xs' : 'text-gray-600'
-                  }`}
-                >
-                  No
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDiscountApplied(true)}
-                  className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                    discountApplied ? 'bg-[#FFE27A] text-[#1A1A1A] font-bold shadow-2xs' : 'text-gray-600'
-                  }`}
-                >
-                  Yes
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-gray-600 mb-1.5">
-                Payment arrangement
-              </label>
-              <div className="inline-flex p-1 bg-gray-100 rounded-xl gap-1 w-full sm:w-auto">
-                {(['Full Payment', 'Down Payment'] as const).map((arr) => (
-                  <button
-                    key={arr}
-                    type="button"
-                    onClick={() => {
-                      setPaymentArrangement(arr);
-                      if (arr === 'Down Payment' && downPaymentAmount === 0 && totalAmount > 0) {
-                        setDownPaymentAmount(Math.round(totalAmount * 0.5));
-                      }
-                    }}
-                    className={`flex-1 sm:flex-initial px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                      paymentArrangement === arr ? 'bg-white text-[#1A1A1A] shadow-2xs' : 'text-gray-600'
-                    }`}
-                  >
-                    {arr}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Down Payment Custom Amount Input */}
-          {paymentArrangement === 'Down Payment' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl bg-[#F7F7F7] border border-gray-200">
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">
-                  Down payment amount (₱) *
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  max={totalAmount}
-                  step="any"
-                  value={downPaymentAmount}
-                  onChange={(e) => setDownPaymentAmount(Math.max(0, Number(e.target.value)))}
-                  className="w-full px-3.5 py-2 rounded-xl border border-gray-300 bg-white text-xs font-bold text-[#1A1A1A] tabular-nums outline-none"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">
-                  Remaining balance due
-                </label>
-                <div className="px-3.5 py-2 rounded-xl border border-gray-200 bg-white text-xs font-extrabold text-[#1A1A1A] tabular-nums">
-                  ₱{balanceDue.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Payment Channel & Cash Received By */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-gray-600 mb-1.5">
-                Payment channel
-              </label>
-              <div className="inline-flex p-1 bg-gray-100 rounded-xl gap-1 w-full sm:w-auto">
-                <button
-                  type="button"
-                  onClick={() => setPaymentChannel('QRPh')}
-                  className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                    paymentChannel === 'QRPh' ? 'bg-white text-[#1A1A1A] shadow-2xs' : 'text-gray-600'
-                  }`}
-                >
-                  QR Ph
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaymentChannel('Cash')}
-                  className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                    paymentChannel === 'Cash' ? 'bg-white text-[#1A1A1A] shadow-2xs' : 'text-gray-600'
-                  }`}
-                >
-                  Cash
-                </button>
-              </div>
-            </div>
-
-            {paymentChannel === 'Cash' ? (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">
-                  Payment cash received by *
-                </label>
-                <input
-                  type="text"
-                  value={cashReceivedBy}
-                  onChange={(e) => setCashReceivedBy(e.target.value)}
-                  placeholder="Staff full name"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] outline-none focus:border-[#1A1A1A]"
-                  required
-                />
-              </div>
-            ) : (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">
-                  Date &amp; time (auto)
-                </label>
-                <input
-                  type="text"
-                  value={autoDateTime}
-                  readOnly
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-50 text-xs text-gray-600 cursor-default"
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Read-only Date/Time & Price row */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-            {paymentChannel === 'Cash' && (
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1.5">
-                  Date &amp; time (auto)
-                </label>
-                <input
-                  type="text"
-                  value={autoDateTime}
-                  readOnly
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-50 text-xs text-gray-600 cursor-default"
-                />
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-semibold text-gray-600 mb-1.5">
-                {outlet.slug === 'events' ? 'Selling price (₱)' : 'Calculated selling price (₱)'}
-              </label>
-              {outlet.slug === 'events' || outlet.slug === 'custom' ? (
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={eventsAmount}
-                  onChange={(e) => setEventsAmount(Number(e.target.value))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-bold text-[#1A1A1A] tabular-nums outline-none focus:border-[#1A1A1A]"
-                  required
-                />
-              ) : (
-                <input
-                  type="text"
-                  value={`₱${computed.sellingPrice.toLocaleString('en-PH', { minimumFractionDigits: 2 })}`}
-                  readOnly
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-50 text-xs font-bold text-[#1A1A1A] tabular-nums cursor-default"
-                />
               )}
-            </div>
-          </div>
+
+              {outlet.slug === 'pickleball' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Pax (₱150/hr)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="16"
+                        value={pax}
+                        onChange={(e) => setPax(Math.max(1, Number(e.target.value)))}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">Hours</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="12"
+                        value={pickleHours}
+                        onChange={(e) => {
+                          const h = Math.max(1, Number(e.target.value));
+                          setPickleHours(h);
+                          setTimerMinutes(h * 60);
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Paddle rent (₱100)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={paddleRent}
+                        onChange={(e) => setPaddleRent(Math.max(0, Number(e.target.value)))}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Ball rent (₱50)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={ballRent}
+                        onChange={(e) => setBallRent(Math.max(0, Number(e.target.value)))}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                      />
+                    </div>
+                  </div>
+                  <div className="sm:w-1/2">
+                    <label className="block text-xs font-semibold text-gray-600 mb-1 flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5 text-gray-400" />
+                      Countdown timer (minutes)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="1440"
+                      value={timerMinutes}
+                      onChange={(e) => setTimerMinutes(Math.max(1, Number(e.target.value)))}
+                      className="w-full px-3.5 py-2 rounded-xl border border-gray-300 text-xs font-mono font-bold tabular-nums"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {outlet.slug === 'tabletennis' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Hours (₱250/hr)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="12"
+                      value={ttHours}
+                      onChange={(e) => {
+                        const h = Math.max(1, Number(e.target.value));
+                        setTtHours(h);
+                        setTimerMinutes(h * 60);
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1 flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5 text-gray-400" />
+                      Countdown timer (minutes)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="1440"
+                      value={timerMinutes}
+                      onChange={(e) => setTimerMinutes(Math.max(1, Number(e.target.value)))}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-mono font-bold tabular-nums"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {outlet.slug === 'parking' && (
+                <div className="space-y-4">
+                  {vehicleType === 'Others' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-[#F7F7F7] border border-gray-200">
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-600 mb-1">
+                          Vehicle name *
+                        </label>
+                        <input
+                          type="text"
+                          value={customVehicleName}
+                          onChange={(e) => setCustomVehicleName(e.target.value)}
+                          placeholder="e.g. Electric Trike / ATV"
+                          className="w-full px-3 py-2 rounded-xl border border-gray-300 bg-white text-xs text-[#1A1A1A] outline-none"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-600 mb-1">
+                          Number of wheels
+                        </label>
+                        <select
+                          value={customWheels}
+                          onChange={(e) => setCustomWheels(Number(e.target.value) === 2 ? 2 : 4)}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-300 bg-white text-xs text-[#1A1A1A] outline-none"
+                        >
+                          <option value={2}>2 Wheels (₱30)</option>
+                          <option value={4}>4 Wheels (₱50)</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Parking type
+                      </label>
+                      <div className="flex p-1 bg-gray-100 rounded-xl gap-1">
+                        {(['Day', 'Night', 'Overnight'] as const).map((pt) => (
+                          <button
+                            key={pt}
+                            type="button"
+                            onClick={() => setParkingType(pt)}
+                            className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                              parkingType === pt
+                                ? 'bg-white text-[#1A1A1A] shadow-2xs'
+                                : 'text-gray-600'
+                            }`}
+                          >
+                            {pt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Client status
+                      </label>
+                      <div className="flex p-1 bg-gray-100 rounded-xl gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setIsCheckedInGuest(false)}
+                          className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                            !isCheckedInGuest
+                              ? 'bg-white text-[#1A1A1A] shadow-2xs'
+                              : 'text-gray-600'
+                          }`}
+                        >
+                          Outsider
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsCheckedInGuest(true)}
+                          className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                            isCheckedInGuest
+                              ? 'bg-white text-[#1A1A1A] shadow-2xs'
+                              : 'text-gray-600'
+                          }`}
+                        >
+                          Checked in (₱0.00)
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {outlet.slug === 'ktv' && (
+                <div className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">Package</label>
+                    <select
+                      value={ktvPackageType}
+                      onChange={(e) => {
+                        const pkg = e.target.value as KtvPackageType;
+                        setKtvPackageType(pkg);
+                        if (pkg === 'KTV 1 & 2 Package') {
+                          setKtvHours(3);
+                          setKtvPax(12);
+                          setTimerMinutes(180);
+                        } else if (pkg === 'KTV Suite 4 Package') {
+                          setKtvHours(3);
+                          setKtvPax(22);
+                          setTimerMinutes(180);
+                        } else {
+                          setKtvHours(1);
+                          setTimerMinutes(60);
+                        }
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] bg-white outline-none"
+                    >
+                      <option value="KTV 1 & 2 Package">
+                        KTV 1 &amp; 2 - 3 hours (₱1,000/hr) + ₱5,000 consumable 10-15 pax
+                      </option>
+                      <option value="KTV Suite 4 Package">
+                        KTV Suite 4 - 3 hours (₱1,000/hr) + ₱15,000 consumable 20-25 pax
+                      </option>
+                      <option value="Custom Hourly">Custom hourly reservation (₱1,000/hr)</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">Pax</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="40"
+                        value={ktvPax}
+                        onChange={(e) => setKtvPax(Math.max(1, Number(e.target.value)))}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Hours (₱1,000/hr)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="24"
+                        value={ktvHours}
+                        onChange={(e) => {
+                          const h = Math.max(1, Number(e.target.value));
+                          setKtvHours(h);
+                          setTimerMinutes(h * 60);
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1 flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5 text-gray-400" />
+                        Timer (minutes)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="1440"
+                        value={timerMinutes}
+                        onChange={(e) => setTimerMinutes(Math.max(1, Number(e.target.value)))}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs font-mono font-bold tabular-nums"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {outlet.slug === 'pool' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Adults (₱300/head)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={adults}
+                      onChange={(e) => setAdults(Math.max(0, Number(e.target.value)))}
+                      className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Children (₱150/head)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={children}
+                      onChange={(e) => setChildren(Math.max(0, Number(e.target.value)))}
+                      className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">Visit day</label>
+                    <select
+                      value={visitDay}
+                      onChange={(e) => setVisitDay(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white"
+                    >
+                      <option value="Monday">Monday</option>
+                      <option value="Tuesday">Tuesday</option>
+                      <option value="Wednesday">Wednesday</option>
+                      <option value="Thursday">Thursday</option>
+                      <option value="Weekend (Hotel Guest)">Weekend (Hotel Guest)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {outlet.slug === 'hostel' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Booking source
+                      </label>
+                      <select
+                        value={bookingSource}
+                        onChange={(e) => setBookingSource(e.target.value as any)}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white"
+                      >
+                        <option value="Walk-in">Walk in</option>
+                        <option value="Agoda">Agoda</option>
+                        <option value="Traveloka">Traveloka</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Check-in date &amp; time
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input
+                          type="date"
+                          value={checkIn}
+                          onChange={(e) => setCheckIn(e.target.value)}
+                          className="w-full px-2.5 py-2 rounded-xl border border-gray-300 text-xs"
+                        />
+                        <input
+                          type="time"
+                          value={checkInTime}
+                          onChange={(e) => setCheckInTime(e.target.value)}
+                          className="w-full px-2.5 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Check-out date &amp; time
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input
+                          type="date"
+                          value={checkOut}
+                          min={checkIn}
+                          onChange={(e) => setCheckOut(e.target.value)}
+                          className="w-full px-2.5 py-2 rounded-xl border border-gray-300 text-xs"
+                        />
+                        <input
+                          type="time"
+                          value={checkOutTime}
+                          onChange={(e) => setCheckOutTime(e.target.value)}
+                          className="w-full px-2.5 py-2 rounded-xl border border-gray-300 text-xs tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Amenities (customer record only, ₱0 impact)
+                      </label>
+                      <select
+                        value={amenities}
+                        onChange={(e) => setAmenities(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white"
+                      >
+                        {HOSTEL_AMENITIES.map((am) => (
+                          <option key={am} value={am}>
+                            {am}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="px-3.5 py-2 rounded-xl bg-[#F7F7F7] border border-gray-200 text-[11px] text-gray-600 flex items-center justify-between">
+                      <span>
+                        {numberOfNights} {numberOfNights === 1 ? 'night' : 'nights'} · Inclusive of
+                        12% VAT
+                      </span>
+                      <span className="font-bold text-[#1A1A1A]">No service charge</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {outlet.slug === 'gym' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Service category
+                      </label>
+                      <select
+                        value={gymCategory}
+                        onChange={(e) => setGymCategory(e.target.value as GymServiceCategory)}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white font-semibold"
+                      >
+                        <option value="Annual Membership">Annual Membership (₱1,600)</option>
+                        <option value="Monthly Package">Monthly Packages</option>
+                        <option value="Per-Session Training">Per-Session Training</option>
+                        <option value="Self-Train Session">Self Train Session</option>
+                      </select>
+                    </div>
+
+                    {gymCategory === 'Monthly Package' && (
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-600 mb-1">
+                          Monthly package
+                        </label>
+                        <select
+                          value={gymMonthlyOption}
+                          onChange={(e) => setGymMonthlyOption(e.target.value as GymMonthlyOption)}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white"
+                        >
+                          <option value="Monthly Unlimited">Monthly Unlimited (₱3,500)</option>
+                          <option value="12 Sessions Boxing">12 Sessions Boxing (₱2,000)</option>
+                          <option value="12 Sessions Muay Thai">
+                            12 Sessions Muay Thai (₱5,000)
+                          </option>
+                        </select>
+                      </div>
+                    )}
+
+                    {gymCategory === 'Per-Session Training' && (
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-600 mb-1">
+                          Combat program
+                        </label>
+                        <select
+                          value={gymSessionProgram}
+                          onChange={(e) => setGymSessionProgram(e.target.value as GymSessionProgram)}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white"
+                        >
+                          <option value="Boxing">Boxing Session</option>
+                          <option value="Muay Thai">Muay Thai Session</option>
+                        </select>
+                      </div>
+                    )}
+
+                    {(gymCategory === 'Per-Session Training' ||
+                      gymCategory === 'Self-Train Session') && (
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-600 mb-1">
+                          Client status
+                        </label>
+                        <select
+                          value={gymClientStatus}
+                          onChange={(e) => setGymClientStatus(e.target.value as GymClientStatus)}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs bg-white"
+                        >
+                          <option value="Member">Member</option>
+                          <option value="Non-Member">Non-Member</option>
+                          <option value="Student (Member)">Student (Member)</option>
+                          {gymCategory === 'Per-Session Training' && (
+                            <option value="Student (Non-Member)">Student (Non-Member)</option>
+                          )}
+                        </select>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Membership start
+                      </label>
+                      <input
+                        type="date"
+                        value={membershipStart}
+                        onChange={(e) => setMembershipStart(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-[#F7F7F7] border border-gray-200/80">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">
+                      Included in {gymPricing.planLabel}
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      {gymPricing.inclusions.map((inc) => (
+                        <span
+                          key={inc}
+                          className="inline-flex items-center gap-1 text-xs text-[#1A1A1A] font-medium"
+                        >
+                          <Check className="w-3 h-3 text-emerald-600 shrink-0" />
+                          {inc}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Discount + Payment Arrangement */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 border-t border-gray-100">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    Discount (20% SC/PWD · ÷ 1.12 × 0.80)
+                  </label>
+                  <div className="inline-flex p-1 bg-gray-100 rounded-xl gap-1 w-full sm:w-auto">
+                    <button
+                      type="button"
+                      onClick={() => setDiscountApplied(false)}
+                      className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        !discountApplied ? 'bg-white text-[#1A1A1A] shadow-2xs' : 'text-gray-600'
+                      }`}
+                    >
+                      No
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDiscountApplied(true)}
+                      className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        discountApplied
+                          ? 'bg-[#FFE27A] text-[#1A1A1A] font-bold shadow-2xs'
+                          : 'text-gray-600'
+                      }`}
+                    >
+                      Yes
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    Payment arrangement
+                  </label>
+                  {isUpfrontLocked ? (
+                    <div className="px-3.5 py-2 rounded-xl bg-[#FFE27A]/50 border border-[#1A1A1A]/15 text-xs font-bold text-[#1A1A1A]">
+                      Full Payment (Upfront Settlement Locked)
+                    </div>
+                  ) : (
+                    <div className="inline-flex flex-wrap p-1 bg-gray-100 rounded-xl gap-1 w-full sm:w-auto">
+                      {(
+                        (canPayLater
+                          ? ['Full Payment', 'Down Payment', 'Pay Later']
+                          : ['Full Payment', 'Down Payment']) as PaymentArrangement[]
+                      ).map((arr) => (
+                        <button
+                          key={arr}
+                          type="button"
+                          onClick={() => {
+                            setPaymentArrangement(arr);
+                            if (arr === 'Down Payment' && downPaymentAmount === 0 && totalAmount > 0) {
+                              setDownPaymentAmount(Math.round(totalAmount * 0.5));
+                            }
+                          }}
+                          className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                            paymentArrangement === arr
+                              ? 'bg-white text-[#1A1A1A] shadow-2xs'
+                              : 'text-gray-600'
+                          }`}
+                        >
+                          {arr}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Down Payment Custom Amount Input */}
+              {paymentArrangement === 'Down Payment' && !isUpfrontLocked && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl bg-[#F7F7F7] border border-gray-200">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Down payment amount (₱) *
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max={totalAmount}
+                      step="any"
+                      value={downPaymentAmount}
+                      onChange={(e) => setDownPaymentAmount(Math.max(0, Number(e.target.value)))}
+                      className="w-full px-3.5 py-2 rounded-xl border border-gray-300 bg-white text-xs font-bold text-[#1A1A1A] tabular-nums outline-none"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Remaining balance due
+                    </label>
+                    <div className="px-3.5 py-2 rounded-xl border border-gray-200 bg-white text-xs font-extrabold text-[#1A1A1A] tabular-nums">
+                      ₱{balanceDue.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Payment Channel & Cash Received By */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    Payment channel
+                  </label>
+                  <div className="inline-flex p-1 bg-gray-100 rounded-xl gap-1 w-full sm:w-auto">
+                    <button
+                      type="button"
+                      onClick={() => setPaymentChannel('QRPh')}
+                      className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        paymentChannel === 'QRPh'
+                          ? 'bg-white text-[#1A1A1A] shadow-2xs'
+                          : 'text-gray-600'
+                      }`}
+                    >
+                      QR Ph
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentChannel('Cash')}
+                      className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        paymentChannel === 'Cash'
+                          ? 'bg-white text-[#1A1A1A] shadow-2xs'
+                          : 'text-gray-600'
+                      }`}
+                    >
+                      Cash
+                    </button>
+                  </div>
+                </div>
+
+                {paymentChannel === 'Cash' && paymentArrangement !== 'Pay Later' ? (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                      Payment cash received by *
+                    </label>
+                    <input
+                      type="text"
+                      value={cashReceivedBy}
+                      onChange={(e) => setCashReceivedBy(e.target.value)}
+                      placeholder="Staff full name"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] outline-none focus:border-[#1A1A1A]"
+                      required
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                      Date &amp; time (auto)
+                    </label>
+                    <input
+                      type="text"
+                      value={autoDateTime}
+                      readOnly
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-50 text-xs text-gray-600 cursor-default"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Date/Time & Selling Price Row */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                {paymentChannel === 'Cash' && paymentArrangement !== 'Pay Later' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                      Date &amp; time (auto)
+                    </label>
+                    <input
+                      type="text"
+                      value={autoDateTime}
+                      readOnly
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-50 text-xs text-gray-600 cursor-default"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+                    {outlet.slug === 'custom'
+                      ? 'Selling price (₱)'
+                      : 'Calculated selling price (₱)'}
+                  </label>
+                  {outlet.slug === 'custom' ? (
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={customAmount}
+                      onChange={(e) => setCustomAmount(Number(e.target.value))}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-bold text-[#1A1A1A] tabular-nums outline-none focus:border-[#1A1A1A]"
+                      required
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      value={`₱${computed.sellingPrice.toLocaleString('en-PH', {
+                        minimumFractionDigits: 2,
+                      })}`}
+                      readOnly
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-50 text-xs font-bold text-[#1A1A1A] tabular-nums cursor-default"
+                    />
+                  )}
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Right Card: Real-time Summary */}
@@ -1499,13 +1976,19 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
                 ₱{computed.sellingPrice.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
               </span>
             </div>
-            <div className="flex items-center justify-between">
-              <span className="text-gray-600">Discount ({discountApplied ? 'Yes · VAT-exempt 20%' : 'No'})</span>
-              <span className="font-semibold text-[#1A1A1A] tabular-nums">
-                -₱{discount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
-              </span>
-            </div>
-            {paymentArrangement === 'Down Payment' && (
+
+            {outlet.slug !== 'events' && (
+              <div className="flex items-center justify-between">
+                <span className="text-gray-600">
+                  Discount ({discountApplied ? 'Yes · VAT-exempt 20%' : 'No'})
+                </span>
+                <span className="font-semibold text-[#1A1A1A] tabular-nums">
+                  -₱{discount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+            )}
+
+            {outlet.slug !== 'events' && paymentArrangement === 'Down Payment' && (
               <>
                 <div className="flex items-center justify-between">
                   <span className="text-gray-600">Down payment</span>
@@ -1521,20 +2004,23 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
                 </div>
               </>
             )}
+
             <div className="flex items-center justify-between">
-              <span className="text-gray-600">Handler</span>
-              <span className="font-medium text-gray-800 truncate max-w-[140px]">
-                {user.name.split(' (')[0]}
-              </span>
+              <span className="text-gray-600">Employee handler</span>
+              <span className="font-medium text-gray-800 truncate max-w-[160px]">{user.name}</span>
             </div>
-            {paymentChannel === 'Cash' && (
-              <div className="flex items-center justify-between">
-                <span className="text-gray-600">Cash received by</span>
-                <span className="font-medium text-gray-800 truncate max-w-[140px]">
-                  {cashReceivedBy || '—'}
-                </span>
-              </div>
-            )}
+
+            {outlet.slug !== 'events' &&
+              paymentChannel === 'Cash' &&
+              paymentArrangement !== 'Pay Later' && (
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-600">Cash received by</span>
+                  <span className="font-medium text-gray-800 truncate max-w-[160px]">
+                    {cashReceivedBy || '—'}
+                  </span>
+                </div>
+              )}
+
             {isTimedOutlet && (
               <div className="flex items-center justify-between">
                 <span className="text-gray-600">Session timer</span>
@@ -1546,12 +2032,22 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
           </div>
 
           <div className="rounded-2xl p-4 bg-[#FFE27A] text-[#1A1A1A]">
-            <div className="text-xs font-semibold text-[#1A1A1A]/75">Total payable</div>
+            <div className="text-xs font-semibold text-[#1A1A1A]/75">
+              {outlet.slug === 'events' ? 'Contract reservation fee' : 'Total payable'}
+            </div>
             <div className="text-2xl sm:text-3xl font-extrabold tracking-tight tabular-nums mt-0.5">
               ₱{totalAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
             </div>
             <div className="text-[11px] font-semibold text-[#1A1A1A]/75 mt-1">
-              {willBePaidImmediately
+              {outlet.slug === 'events'
+                ? 'Zero-amount contract · syncs to Centralized Calendar'
+                : paymentArrangement === 'Pay Later'
+                ? 'Pay Later · Marked Pending (₱0.00 upfront)'
+                : isUpfrontLocked
+                ? paymentChannel === 'Cash'
+                  ? 'Upfront Cash prompt opens on save'
+                  : 'Upfront QR Ph prompt opens on save'
+                : willBePaidImmediately
                 ? 'Marked Paid on save'
                 : paymentArrangement === 'Down Payment'
                 ? 'Initial down payment prompt opens on save'
@@ -1561,13 +2057,16 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
 
           <button
             type="submit"
-            className="w-full py-3 px-4 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] font-bold text-xs transition-colors cursor-pointer min-h-[44px]"
+            disabled={allUnitsOccupied}
+            className="w-full py-3 px-4 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] font-bold text-xs transition-colors cursor-pointer disabled:opacity-45 min-h-[44px]"
           >
-            Save transaction
+            {outlet.slug === 'events' ? 'Save event contract' : 'Save transaction'}
           </button>
 
           <p className="text-[11px] text-gray-500 leading-relaxed text-center">
-            {isTimedOutlet
+            {outlet.slug === 'events'
+              ? 'Contract details persist in events_transactions and appear on the Centralized Calendar.'
+              : isTimedOutlet
               ? 'Session countdown timer starts immediately upon confirmation.'
               : 'QR Ph generates a scannable slip; Cash logs receiver for audit.'}
           </p>

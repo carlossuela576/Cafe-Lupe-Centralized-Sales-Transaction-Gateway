@@ -50,7 +50,6 @@ export const PendingApprovalView: React.FC<PendingApprovalViewProps> = ({
 
   return (
     <div className="min-h-[100dvh] flex flex-col md:flex-row bg-[#F7F7F7] text-[#1A1A1A] selection:bg-[#FFE27A] selection:text-[#1A1A1A]">
-      {/* Left 50% Gold Brand Panel */}
       <div className="md:w-1/2 bg-[#FFE27A] px-8 py-12 md:px-16 flex flex-col justify-center">
         <div className="max-w-md">
           <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#1A1A1A]">
@@ -62,7 +61,6 @@ export const PendingApprovalView: React.FC<PendingApprovalViewProps> = ({
         </div>
       </div>
 
-      {/* Right 50% Waiting for approval card */}
       <div className="md:w-1/2 flex-1 flex items-center justify-center p-6 sm:p-10 bg-[#F7F7F7]">
         <div className="w-full max-w-md bg-white rounded-2xl p-7 sm:p-8 border border-gray-200/90">
           <div className="text-xs font-semibold text-gray-500">Waiting for approval</div>
@@ -72,7 +70,7 @@ export const PendingApprovalView: React.FC<PendingApprovalViewProps> = ({
           <p className="text-xs text-gray-500 mt-2 leading-relaxed">
             Your account request for{' '}
             <strong className="text-[#1A1A1A]">{user.outletName || 'Cafe Lupe'}</strong> was sent
-            to the admin. Enter your registered email below to check your current approval status.
+            to an Admin or Accountant for review. Enter your registered email below to check status.
           </p>
 
           <form onSubmit={handleCheckStatus} className="mt-5 space-y-3">
@@ -173,7 +171,7 @@ export const PendingApprovalView: React.FC<PendingApprovalViewProps> = ({
 
                   {lookupResult.user.approvalStatus === 'pending' && (
                     <p className="text-[11px] text-gray-500 leading-relaxed">
-                      Your request is still awaiting administrator approval. Check back shortly.
+                      Your request is still awaiting Admin or Accountant approval.
                     </p>
                   )}
 
@@ -201,8 +199,7 @@ export const PendingApprovalView: React.FC<PendingApprovalViewProps> = ({
 
                   {lookupResult.user.approvalStatus === 'rejected' && (
                     <p className="text-[11px] text-red-700 leading-relaxed">
-                      This account request was declined by an administrator. Please contact your
-                      supervisor.
+                      This account request was declined by Admin or Accountant.
                     </p>
                   )}
                 </>

@@ -1,7 +1,8 @@
 /**
- * Cafe Lupe Relational Store & Data Engine (Revision 001)
+ * Cafe Lupe Relational Store & Data Engine (Revision 004)
  * Manages Master Transactions, 10 Outlet Child Tables, Live Session Timers,
- * Down-Payment Balances, Extensions, Concurrency Locks, QrPh Validation, and PHP/MySQL Code Generation.
+ * Space Availability Engine, Upfront Payment Locks, Borrow Money, Deposit Slips,
+ * Immutable Transactions, and PHP/MySQL Code Generation.
  */
 
 import {
@@ -22,17 +23,17 @@ import {
   GenericTransaction,
   CashConfirmation,
   VoidRequest,
-  EditRequest,
   PaymentInstallment,
   AiAuditLog,
-  ReconciliationBatch,
+  BorrowRecord,
+  DepositSlipRecord,
+  SpaceUnitStatus,
   CalendarEventRecord,
   CalendarEventCategory,
   TransactionStatus,
   PaymentArrangement,
   PaymentChannel,
   OutletSlug,
-  UserRole,
 } from '../types';
 
 import {
@@ -56,9 +57,29 @@ import {
   INITIAL_CALENDAR_EVENTS,
 } from './initialData';
 
-const STORAGE_PREFIX = 'cafelupe_v3_rev002_';
+const STORAGE_PREFIX = 'cafelupe_v4_rev004_';
 
 export const TIMED_OUTLET_SLUGS: OutletSlug[] = ['billiards', 'pickleball', 'tabletennis', 'ktv'];
+export const UPFRONT_TIMED_OUTLETS: OutletSlug[] = ['pickleball', 'billiards', 'tabletennis'];
+export const SPACE_MANAGED_OUTLETS: OutletSlug[] = [
+  'pickleball',
+  'billiards',
+  'tabletennis',
+  'ktv',
+  'hostel',
+];
+
+export const OUTLET_SPACE_UNITS: Record<string, string[]> = {
+  pickleball: ['Al Fresco (Ground Floor)', 'Indoor (2nd Floor)'],
+  billiards: ['Without Aircon (₱200/hr)', 'With Aircon (₱400/hr)'],
+  tabletennis: ['Table 1', 'Table 2', 'Table 3'],
+  ktv: ['Room 1', 'Room 2', 'Room 3', 'Room 4'],
+  hostel: ['2 Single Bed', 'Queen Size Bed', 'King Size Bed', 'Suite Room - Overlooking'],
+};
+
+export function isUpfrontTimedOutlet(slug: OutletSlug | string): boolean {
+  return UPFRONT_TIMED_OUTLETS.includes(slug as OutletSlug);
+}
 
 export function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -72,7 +93,6 @@ export function calculateDiscountBreakdown(
   if (!discountApplied) {
     return { discount: 0, totalAmount: cleanSelling };
   }
-  // Standard SC/PWD Discount Formula: Final Price = (Selling Price ÷ 1.12) × 0.80
   const finalPrice = round2((cleanSelling / 1.12) * 0.8);
   const discount = round2(Math.max(0, cleanSelling - finalPrice));
   return { discount, totalAmount: finalPrice };
@@ -90,7 +110,6 @@ export function calculateFnbScPwdDiscount(
   if (!discountApplied || clampedIds === 0 || cleanBill === 0) {
     return { discount: 0, totalAmount: cleanBill, clampedPax, clampedIds };
   }
-  // Revision 002 F&B Formula: Discount = ((Total Food bill / 1.12) / Total pax × Number of SC & PWD IDs) × 0.20
   const discount = round2(((cleanBill / 1.12) / clampedPax) * clampedIds * 0.2);
   const totalAmount = round2(Math.max(0, cleanBill - discount));
   return { discount, totalAmount, clampedPax, clampedIds };
@@ -110,8 +129,17 @@ function saveToStorage<T>(key: string, value: T): void {
   try {
     localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(value));
   } catch {
-    // ignore quota errors
+    // ignore storage quota errors
   }
+}
+
+function parseDateTimeMs(dateStr: string, timeStr: string, fallbackTime: string): number {
+  const cleanDate = (dateStr || '').trim();
+  const cleanTime = (timeStr || fallbackTime || '00:00').trim();
+  if (!cleanDate) return NaN;
+  const normalizedTime = cleanTime.length === 5 ? `${cleanTime}:00` : cleanTime;
+  const parsed = new Date(`${cleanDate}T${normalizedTime}`).getTime();
+  return parsed;
 }
 
 export class CafeLupeStore {
@@ -134,12 +162,12 @@ export class CafeLupeStore {
   private eventsRows: EventsTransaction[] = loadFromStorage('events', INITIAL_EVENTS_ROWS);
   private genericRows: GenericTransaction[] = loadFromStorage('generic', []);
 
-  // Governance Workflows & AI Audit Logs
+  // Governance Workflows, Borrow Money, Deposit Slips, Calendar & AI Logs
   private cashConfirmations: CashConfirmation[] = loadFromStorage('cash_confirmations', INITIAL_CASH_CONFIRMATIONS);
   private voidRequests: VoidRequest[] = loadFromStorage('void_requests', INITIAL_VOID_REQUESTS);
-  private editRequests: EditRequest[] = loadFromStorage('edit_requests', []);
   private aiAuditLogs: AiAuditLog[] = loadFromStorage('ai_audit_logs', []);
-  private reconciliationBatches: ReconciliationBatch[] = loadFromStorage('reconciliation_batches', []);
+  private borrowRecords: BorrowRecord[] = loadFromStorage('borrow_records', []);
+  private depositSlipRecords: DepositSlipRecord[] = loadFromStorage('deposit_slip_records', []);
   private calendarEvents: CalendarEventRecord[] = loadFromStorage('calendar_events', INITIAL_CALENDAR_EVENTS);
 
   private listeners: Set<() => void> = new Set();
@@ -173,9 +201,9 @@ export class CafeLupeStore {
     this.genericRows = loadFromStorage('generic', []);
     this.cashConfirmations = loadFromStorage('cash_confirmations', INITIAL_CASH_CONFIRMATIONS);
     this.voidRequests = loadFromStorage('void_requests', INITIAL_VOID_REQUESTS);
-    this.editRequests = loadFromStorage('edit_requests', []);
     this.aiAuditLogs = loadFromStorage('ai_audit_logs', []);
-    this.reconciliationBatches = loadFromStorage('reconciliation_batches', []);
+    this.borrowRecords = loadFromStorage('borrow_records', []);
+    this.depositSlipRecords = loadFromStorage('deposit_slip_records', []);
     this.calendarEvents = loadFromStorage('calendar_events', INITIAL_CALENDAR_EVENTS);
   }
 
@@ -203,15 +231,15 @@ export class CafeLupeStore {
     saveToStorage('generic', this.genericRows);
     saveToStorage('cash_confirmations', this.cashConfirmations);
     saveToStorage('void_requests', this.voidRequests);
-    saveToStorage('edit_requests', this.editRequests);
     saveToStorage('ai_audit_logs', this.aiAuditLogs);
-    saveToStorage('reconciliation_batches', this.reconciliationBatches);
+    saveToStorage('borrow_records', this.borrowRecords);
+    saveToStorage('deposit_slip_records', this.depositSlipRecords);
     saveToStorage('calendar_events', this.calendarEvents);
 
     this.listeners.forEach((l) => l());
   }
 
-  // --- Users & Auth ---
+  // --- Users & Auth (Revision 004 Roles + Forgot Password + Delete User) ---
   private syncUsersFromStorage(): void {
     const latestUsers = loadFromStorage<User[]>('users', this.users);
     if (latestUsers && Array.isArray(latestUsers)) {
@@ -242,31 +270,48 @@ export class CafeLupeStore {
     return { user };
   }
 
+  public verifyOverviewCredentials(email: string, pass: string): { user: User | null; error?: string } {
+    const res = this.authenticate(email, pass);
+    if (!res.user) return res;
+    if (res.user.approvalStatus !== 'approved') {
+      return { user: null, error: 'This staff account is not approved yet.' };
+    }
+    return { user: res.user };
+  }
+
   public registerUser(
     name: string,
     email: string,
     pass: string,
-    roleChoice: 'gym' | 'fnb' | 'accountant' | 'admin'
+    roleChoice: 'frontdesk' | 'reservations' | 'parking' | 'fnb' | 'accountant' | 'admin'
   ): User {
     this.syncUsersFromStorage();
 
-    let role: User['role'] = 'staff';
+    let role: User['role'] = 'frontdesk';
     let outletId: string | null = null;
-    let outletName = 'Front-Desk (All Outlets)';
+    let outletName = 'Front-Desk (Merged Outlets)';
 
     if (roleChoice === 'admin') {
       role = 'admin';
       outletId = null;
-      outletName = 'Front-Desk (All Outlets)';
+      outletName = 'Cafe Lupe Super-Admin (All Outlets)';
+    } else if (roleChoice === 'frontdesk') {
+      role = 'frontdesk';
+      outletId = null;
+      outletName = 'Front-Desk (Merged Outlets)';
+    } else if (roleChoice === 'reservations') {
+      role = 'reservations';
+      outletId = null;
+      outletName = 'Reservations Desk';
     } else if (roleChoice === 'accountant') {
       role = 'accountant';
       outletId = null;
       outletName = 'Accounting';
-    } else if (roleChoice === 'gym') {
+    } else if (roleChoice === 'parking') {
       role = 'staff';
-      outletId = 'out-gym';
-      outletName = 'Gym & Combat Training';
-    } else {
+      outletId = 'out-parking';
+      outletName = 'Parking Lot';
+    } else if (roleChoice === 'fnb') {
       role = 'staff';
       outletId = 'out-fnb';
       outletName = 'Restaurant / Food & Beverage';
@@ -274,7 +319,7 @@ export class CafeLupeStore {
 
     const newUser: User = {
       id: `usr-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      name,
+      name: name.trim(),
       email: email.trim(),
       password: pass,
       role,
@@ -294,13 +339,40 @@ export class CafeLupeStore {
     this.notify();
   }
 
+  public deleteUser(userId: string): { success: boolean; error?: string } {
+    this.syncUsersFromStorage();
+    const target = this.users.find((u) => u.id === userId);
+    if (!target) return { success: false, error: 'Account not found.' };
+    this.users = this.users.filter((u) => u.id !== userId);
+    this.notify();
+    return { success: true };
+  }
+
+  public updateUserPassword(email: string, newPassword: string): { success: boolean; error?: string } {
+    this.syncUsersFromStorage();
+    const normalized = email.trim().toLowerCase();
+    const target = this.users.find((u) => u.email.trim().toLowerCase() === normalized);
+    if (!target) return { success: false, error: "This email doesn't exist" };
+    if (!newPassword || newPassword.length < 4) {
+      return { success: false, error: 'Password must be at least 4 characters.' };
+    }
+    this.users = this.users.map((u) =>
+      u.email.trim().toLowerCase() === normalized ? { ...u, password: newPassword } : u
+    );
+    this.notify();
+    return { success: true };
+  }
+
   // --- Outlets & Services ---
   public getOutlets(): Outlet[] {
     return [...this.outlets];
   }
 
+  /**
+   * Revision 004: Front-Desk absorbs Gym and separates Parking-Lot (standalone alongside F&B POS)
+   */
   public getFrontDeskOutlets(): Outlet[] {
-    return this.outlets.filter((o) => o.slug !== 'gym' && o.slug !== 'fnb');
+    return this.outlets.filter((o) => o.slug !== 'parking' && o.slug !== 'fnb');
   }
 
   public getOutletBySlug(slug: string): Outlet | undefined {
@@ -342,6 +414,93 @@ export class CafeLupeStore {
     return newService;
   }
 
+  // --- Space / Room / Table Occupancy Engine (Revision 004) ---
+  public getSpaceOccupancy(outletSlug?: OutletSlug): SpaceUnitStatus[] {
+    const nowMs = Date.now();
+    const targetOutlets = outletSlug
+      ? SPACE_MANAGED_OUTLETS.filter((s) => s === outletSlug)
+      : SPACE_MANAGED_OUTLETS;
+
+    const results: SpaceUnitStatus[] = [];
+
+    for (const slug of targetOutlets) {
+      const units = OUTLET_SPACE_UNITS[slug] || [];
+      const outletObj = this.getOutletBySlug(slug);
+      const outletName = outletObj?.name || slug;
+
+      const activeTxs = this.transactions.filter(
+        (tx) => tx.outletSlug === slug && tx.transactionStatus !== 'void' && !tx.isBorrowEntry
+      );
+
+      for (const unitName of units) {
+        let matchedTx: MasterTransaction | undefined;
+        let endsAt: string | null = null;
+
+        if (slug === 'hostel') {
+          matchedTx = activeTxs.find((tx) => {
+            const child = this.hostelRows.find((r) => r.hostelID === tx.outletRefId);
+            if (!child || child.roomType !== unitName) return false;
+            const startMs = parseDateTimeMs(child.checkIn, child.checkInTime || '14:00', '14:00');
+            const endMs = parseDateTimeMs(child.checkOut, child.checkOutTime || '12:00', '12:00');
+            if (Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
+            return nowMs >= startMs && nowMs < endMs;
+          });
+          if (matchedTx) {
+            const child = this.hostelRows.find((r) => r.hostelID === matchedTx!.outletRefId);
+            if (child) {
+              endsAt = `${child.checkOut}T${child.checkOutTime || '12:00'}:00`;
+            }
+          }
+        } else {
+          matchedTx = activeTxs.find((tx) => {
+            if (tx.timerStoppedAt || !tx.timerEndsAt) return false;
+            const endMs = new Date(tx.timerEndsAt).getTime();
+            if (Number.isNaN(endMs) || endMs <= nowMs) return false;
+
+            if (slug === 'pickleball') {
+              const c = this.pickleballRows.find((r) => r.pickleballID === tx.outletRefId);
+              return c?.court === unitName;
+            }
+            if (slug === 'billiards') {
+              const c = this.billiardsRows.find((r) => r.billiardsID === tx.outletRefId);
+              return c?.place === unitName;
+            }
+            if (slug === 'tabletennis') {
+              const c = this.tableTennisRows.find((r) => r.tabletennisID === tx.outletRefId);
+              return c?.tableNo === unitName;
+            }
+            if (slug === 'ktv') {
+              const c = this.ktvRows.find((r) => r.ktvID === tx.outletRefId);
+              return c?.room === unitName;
+            }
+            return false;
+          });
+          if (matchedTx) {
+            endsAt = matchedTx.timerEndsAt || null;
+          }
+        }
+
+        results.push({
+          outletSlug: slug,
+          outletName,
+          unitName,
+          status: matchedTx ? 'occupied' : 'available',
+          occupiedBy: matchedTx?.customerName || null,
+          transactionId: matchedTx?.transactionID || null,
+          endsAt,
+        });
+      }
+    }
+
+    return results;
+  }
+
+  public getAvailableUnits(outletSlug: OutletSlug): string[] {
+    return this.getSpaceOccupancy(outletSlug)
+      .filter((u) => u.status === 'available')
+      .map((u) => u.unitName);
+  }
+
   // --- Transactions (Master & Relational) ---
   public getTransactions(outletSlug?: OutletSlug): MasterTransaction[] {
     const sorted = [...this.transactions].sort(
@@ -377,42 +536,13 @@ export class CafeLupeStore {
         return this.parkingRows.find((r) => r.parkingID === childId);
       case 'events_transactions':
         return this.eventsRows.find((r) => r.eventsID === childId);
+      case 'borrow_records':
+        return this.borrowRecords.find((r) => r.borrowID === childId);
       case 'generic_transactions':
         return this.genericRows.find((r) => r.genericID === childId);
       default:
         return null;
     }
-  }
-
-  // --- Concurrency & Edit Lockout (NFR4 - NFR6) ---
-  public acquireLock(transactionId: string, userId: string, userName: string): { acquired: boolean; currentLockOwner?: string } {
-    const tx = this.getTransactionById(transactionId);
-    if (!tx) return { acquired: false };
-
-    const now = Date.now();
-    if (tx.lockedBy && tx.lockedBy !== userId && tx.lockedAt) {
-      const lockTime = new Date(tx.lockedAt).getTime();
-      if ((now - lockTime) / 1000 < 120) {
-        return { acquired: false, currentLockOwner: tx.lockedByName || 'Another clerk' };
-      }
-    }
-
-    this.transactions = this.transactions.map((t) =>
-      t.transactionID === transactionId
-        ? { ...t, lockedBy: userId, lockedByName: userName, lockedAt: new Date().toISOString() }
-        : t
-    );
-    this.notify();
-    return { acquired: true };
-  }
-
-  public releaseLock(transactionId: string, userId: string): void {
-    this.transactions = this.transactions.map((t) =>
-      t.transactionID === transactionId && t.lockedBy === userId
-        ? { ...t, lockedBy: null, lockedByName: null, lockedAt: null }
-        : t
-    );
-    this.notify();
   }
 
   public getInstallments(transactionId?: string): PaymentInstallment[] {
@@ -427,7 +557,7 @@ export class CafeLupeStore {
   }
 
   /**
-   * Create Master Transaction + dedicated child table record + initial installment (Revision 002)
+   * Create Master Transaction + dedicated child table record + initial installment (Revision 004)
    */
   public createTransaction(params: {
     outletSlug: OutletSlug;
@@ -442,6 +572,7 @@ export class CafeLupeStore {
     paymentArrangement: PaymentArrangement;
     paymentChannel: PaymentChannel;
     downPaymentAmount?: number;
+    deferCashSettlement?: boolean;
     hourlyRate?: number | null;
     timerDurationMinutes?: number | null;
     childTableData: Record<string, any>;
@@ -462,24 +593,32 @@ export class CafeLupeStore {
         : calculateDiscountBreakdown(params.transactionAmount, discountApplied);
 
     const nowIso = new Date().toISOString();
+    const isPayLater = params.paymentArrangement === 'Pay Later';
     const isDownPaymentFlow = params.paymentArrangement === 'Down Payment' && totalAmount > 0;
+    const isEventsBooking = params.outletSlug === 'events' && totalAmount === 0;
+
     const plannedDownAmount = isDownPaymentFlow
       ? round2(Math.min(totalAmount, Math.max(0, Number(params.downPaymentAmount) || 0)))
       : totalAmount;
 
-    // Revision 002 Down Payment Fix:
-    // Both Cash and QRPh Down Payments start with amountPaid = 0 and require explicit initial payment confirmation first.
-    // Full Payment Cash clears immediately (unless totalAmount === 0 which also clears immediately).
+    // Revision 004:
+    // - Pay Later always starts pending with 0 paid.
+    // - Events zero-amount contracts start pending (reservation contract hold).
+    // - Down Payment starts pending awaiting initial confirmation.
+    // - Upfront timed outlets with deferCashSettlement=true start pending until Cash modal confirms (cancel voids immediately).
+    // - Otherwise Full Payment Cash clears immediately (or totalAmount === 0 on complimentary Pool/Parking).
     const isPaidNow =
-      totalAmount === 0 ||
-      (!isDownPaymentFlow && params.paymentChannel === 'Cash');
+      !isPayLater &&
+      !isEventsBooking &&
+      !isDownPaymentFlow &&
+      (totalAmount === 0 || (params.paymentChannel === 'Cash' && !params.deferCashSettlement));
 
     const amountPaid = isPaidNow ? totalAmount : 0;
     const balanceDue = round2(Math.max(0, totalAmount - amountPaid));
     const initialStatus: TransactionStatus = isPaidNow ? 'paid' : 'pending';
     const paidAt = isPaidNow ? nowIso : null;
     const qrToken =
-      params.paymentChannel === 'QRPh' && !isPaidNow
+      params.paymentChannel === 'QRPh' && !isPaidNow && !isPayLater
         ? `QRPH-${year}-${params.outletSlug.toUpperCase()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`
         : null;
 
@@ -490,7 +629,6 @@ export class CafeLupeStore {
     const timerStartedAt = timerMins ? new Date(nowMs).toISOString() : null;
     const timerEndsAt = timerMins ? new Date(nowMs + timerMins * 60_000).toISOString() : null;
 
-    // Child Table Insert
     const childId = `cld-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     let childTable = `${params.outletSlug}_transactions`;
 
@@ -517,7 +655,9 @@ export class CafeLupeStore {
           roomRatePerNight: Number(params.childTableData.roomRatePerNight) || 1680,
           bookingSource: params.childTableData.bookingSource || 'Walk-in',
           checkIn: params.childTableData.checkIn || new Date().toISOString().split('T')[0],
+          checkInTime: params.childTableData.checkInTime || '14:00',
           checkOut: params.childTableData.checkOut || new Date(Date.now() + 86400000).toISOString().split('T')[0],
+          checkOutTime: params.childTableData.checkOutTime || '12:00',
           numberOfNights: Number(params.childTableData.numberOfNights) || 1,
           amenities: params.childTableData.amenities || 'Swimming pool',
           vatIncluded: true,
@@ -618,17 +758,46 @@ export class CafeLupeStore {
         });
         break;
 
-      case 'events':
+      case 'events': {
         childTable = 'events_transactions';
-        this.eventsRows.unshift({
+        const eventRow: EventsTransaction = {
           eventsID: childId,
           transactionId: transactionID,
-          eventType: params.childTableData.eventType || 'Pre-Christmas Party',
+          contactPerson: params.childTableData.contactPerson || params.customerName,
+          pax: Number(params.childTableData.pax) || 1,
+          mobileNumber: params.childTableData.mobileNumber || '',
+          emailAddress: params.childTableData.emailAddress || '',
+          eventTitle: params.childTableData.eventTitle || params.outletService,
+          timeRangeStart: params.childTableData.timeRangeStart || '18:00',
+          timeRangeEnd: params.childTableData.timeRangeEnd || '22:00',
+          specificTimeStart: params.childTableData.specificTimeStart || '18:00',
           eventDate: params.childTableData.eventDate || new Date().toISOString().split('T')[0],
-          headcount: Number(params.childTableData.headcount) || 50,
-          spaceReserved: params.childTableData.spaceReserved || 'Grand Function Terrace',
+          venue: params.childTableData.venue || 'Dine-in Area',
+          category: params.childTableData.category || 'Private Function',
+          fnbItems: Array.isArray(params.childTableData.fnbItems) ? params.childTableData.fnbItems : [],
+          fnbItemsRaw: params.childTableData.fnbItemsRaw || '',
+        };
+        this.eventsRows.unshift(eventRow);
+
+        // Auto-sync Event booking onto CentralizedCalendar
+        this.calendarEvents.unshift({
+          calendarID: `cal-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          outletSlug: 'events',
+          outletName: params.outletName,
+          title: `${eventRow.venue}: ${eventRow.eventTitle}`,
+          customerName: eventRow.contactPerson,
+          category: 'Function',
+          start: `${eventRow.eventDate}T${eventRow.specificTimeStart || eventRow.timeRangeStart || '10:00'}:00`,
+          end: `${eventRow.eventDate}T${eventRow.timeRangeEnd || '22:00'}:00`,
+          allDay: false,
+          notes: `Pax: ${eventRow.pax} | Category: ${eventRow.category} | F&B: ${eventRow.fnbItems.join(', ') || 'None'}`,
+          status: 'scheduled',
+          linkedTransactionId: transactionID,
+          createdBy: params.employeeHandler,
+          createdAt: nowIso,
         });
         break;
+      }
 
       default:
         childTable = 'generic_transactions';
@@ -642,7 +811,9 @@ export class CafeLupeStore {
     }
 
     const resolvedReceiver =
-      params.paymentChannel === 'Cash' ? (params.cashReceivedBy || params.employeeHandler) : null;
+      params.paymentChannel === 'Cash' && !isPayLater
+        ? params.cashReceivedBy || params.employeeHandler
+        : null;
 
     const newTx: MasterTransaction = {
       transactionID,
@@ -680,9 +851,8 @@ export class CafeLupeStore {
 
     this.transactions.unshift(newTx);
 
-    // Record Initial Payment Installment
     const initialInstallmentId = `inst-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    if (totalAmount > 0) {
+    if (totalAmount > 0 && !isPayLater) {
       this.installments.unshift({
         installmentID: initialInstallmentId,
         transactionId: transactionID,
@@ -697,8 +867,6 @@ export class CafeLupeStore {
       });
     }
 
-    // Only queue CashConfirmation immediately when Full Payment Cash is already collected.
-    // Down Payment Cash queues CashConfirmation once the clerk confirms initial down payment collection.
     if (params.paymentChannel === 'Cash' && isPaidNow && amountPaid > 0) {
       this.cashConfirmations.unshift({
         id: `csh-${Date.now()}`,
@@ -718,8 +886,7 @@ export class CafeLupeStore {
   }
 
   /**
-   * Confirm Initial Down Payment (Cash or QRPh) - Revision 002 Two-Step Fix
-   * Keeps transaction 'pending' with only the remaining balance left to pay.
+   * Confirm Initial Down Payment OR Deferred Upfront Cash Payment (Revision 002 / 004)
    */
   public confirmInitialDownPayment(
     transactionId: string,
@@ -784,11 +951,11 @@ export class CafeLupeStore {
   }
 
   /**
-   * Edge Case: Customer cancels/refuses the initial down payment -> instant void (Revision 002)
+   * Instant void when initial Cash or QRPh payment is cancelled (Revision 002 & Upfront Locks in Rev 004)
    */
   public voidCancelledInitialPayment(transactionId: string): void {
     const tx = this.getTransactionById(transactionId);
-    if (!tx) return;
+    if (!tx || tx.transactionStatus === 'paid') return;
 
     this.installments = this.installments.map((inst) =>
       inst.transactionId === transactionId && inst.status === 'pending'
@@ -796,6 +963,7 @@ export class CafeLupeStore {
         : inst
     );
 
+    const nowIso = new Date().toISOString();
     this.transactions = this.transactions.map((t) =>
       t.transactionID === transactionId
         ? {
@@ -803,6 +971,7 @@ export class CafeLupeStore {
             transactionStatus: 'void',
             amountPaid: 0,
             balanceDue: 0,
+            timerStoppedAt: t.timerStartedAt ? nowIso : t.timerStoppedAt,
             timerEndsAt: null,
             timerAcknowledged: true,
             version: t.version + 1,
@@ -813,7 +982,7 @@ export class CafeLupeStore {
   }
 
   /**
-   * Pay remaining balance via Cash or QRPh with independent follow-up mode switching (Revision 002)
+   * Pay remaining balance via Cash or QRPh (Revision 002 + Pay Later in Rev 004)
    */
   public payBalance(
     transactionId: string,
@@ -826,7 +995,6 @@ export class CafeLupeStore {
     const nowIso = new Date().toISOString();
     const year = new Date().getFullYear();
 
-    // Determine whether we are settling an unconfirmed initial installment or a follow-up balance
     const pendingInit = this.installments.find(
       (i) => i.transactionId === transactionId && i.phase === 'initial' && i.status === 'pending'
     );
@@ -843,7 +1011,6 @@ export class CafeLupeStore {
     if (channel === 'Cash') {
       const receiver = cashReceivedBy?.trim() || tx.cashReceivedBy || tx.employeeHandler;
 
-      // If settling an unconfirmed initial down payment in Cash, route through confirmInitialDownPayment
       if (isUnconfirmedInitialDown && pendingInit) {
         this.installments = this.installments.map((i) =>
           i.installmentID === pendingInit.installmentID
@@ -917,7 +1084,6 @@ export class CafeLupeStore {
       return { success: true, transaction: updated };
     }
 
-    // QRPh follow-up or mode switch: prepare/reuse pending installment for exact targetAmount
     const nextQrToken =
       tx.qrToken ||
       `QRPH-${year}-${tx.outletSlug.toUpperCase()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
@@ -997,11 +1163,11 @@ export class CafeLupeStore {
       timerDurationMinutes: (tx.timerDurationMinutes || 0) + addedMins,
       timerStartedAt: tx.timerStartedAt || new Date().toISOString(),
       timerEndsAt: nextEndsAt,
+      timerStoppedAt: null,
       timerAcknowledged: false,
       version: tx.version + 1,
     };
 
-    // Update child table hours
     switch (tx.outletRefTable) {
       case 'billiards_transactions':
         this.billiardsRows = this.billiardsRows.map((r) =>
@@ -1055,56 +1221,6 @@ export class CafeLupeStore {
     this.notify();
   }
 
-  public updatePendingTransaction(
-    transactionId: string,
-    updates: Partial<MasterTransaction>,
-    userId: string
-  ): { success: boolean; error?: string } {
-    const tx = this.getTransactionById(transactionId);
-    if (!tx) return { success: false, error: 'Transaction not found.' };
-    if (tx.transactionStatus !== 'pending') {
-      return { success: false, error: 'Only pending transactions can be edited by clerks.' };
-    }
-    if (tx.lockedBy && tx.lockedBy !== userId) {
-      return { success: false, error: `Locked by ${tx.lockedByName || 'another user'}.` };
-    }
-
-    const newAmount = updates.transactionAmount !== undefined ? updates.transactionAmount : tx.transactionAmount;
-    const discountApplied = updates.discountApplied !== undefined ? updates.discountApplied : tx.discountApplied;
-    const { discount, totalAmount } =
-      updates.discount !== undefined && updates.discountApplied === undefined
-        ? { discount: updates.discount, totalAmount: round2(Math.max(0, newAmount - updates.discount)) }
-        : calculateDiscountBreakdown(newAmount, discountApplied);
-
-    const amountPaid = updates.amountPaid !== undefined ? updates.amountPaid : tx.amountPaid;
-    const balanceDue = round2(Math.max(0, totalAmount - amountPaid));
-
-    this.transactions = this.transactions.map((t) => {
-      if (t.transactionID !== transactionId) return t;
-      return {
-        ...t,
-        ...updates,
-        transactionAmount: round2(newAmount),
-        discountApplied,
-        discount,
-        totalAmount,
-        amountPaid,
-        balanceDue,
-        version: t.version + 1,
-        lockedBy: null,
-        lockedByName: null,
-        lockedAt: null,
-      };
-    });
-
-    this.notify();
-    return { success: true };
-  }
-
-  public markAsPaid(transactionId: string, employeeName: string): void {
-    this.payBalance(transactionId, 'Cash', employeeName);
-  }
-
   /**
    * QrPh Prototype Validation (NFR2 + Revision 002 Two-Step Down Payment Fix)
    */
@@ -1114,7 +1230,6 @@ export class CafeLupeStore {
 
     const pendingInst = this.getPendingInstallment(transactionId);
 
-    // Case 1: Initial Down Payment via QRPh (only collects the initial down payment, leaves balanceDue pending)
     if (
       pendingInst &&
       pendingInst.phase === 'initial' &&
@@ -1133,7 +1248,6 @@ export class CafeLupeStore {
       };
     }
 
-    // Case 2: Full Payment QRPh OR follow-up Remaining Balance QRPh
     const settledAmount = pendingInst
       ? pendingInst.amount
       : tx.balanceDue > 0
@@ -1197,7 +1311,7 @@ export class CafeLupeStore {
     this.notify();
   }
 
-  // --- Workflows: Void Requests ---
+  // --- Workflows: Void Requests (Revision 004: Paid transactions CANNOT be voided) ---
   public getVoidRequests(): VoidRequest[] {
     return [...this.voidRequests];
   }
@@ -1209,16 +1323,24 @@ export class CafeLupeStore {
     role: string,
     reason: string,
     note?: string
-  ): VoidRequest {
+  ): { success: boolean; request?: VoidRequest; error?: string } {
     const tx = this.getTransactionById(transactionId);
+    if (!tx) return { success: false, error: 'Transaction not found.' };
+    if (tx.transactionStatus === 'paid') {
+      return { success: false, error: 'Paid transactions are immutable and cannot be voided.' };
+    }
+    if (tx.transactionStatus === 'void') {
+      return { success: false, error: 'Transaction is already voided.' };
+    }
+
     const newReq: VoidRequest = {
       id: `void-${Date.now()}`,
       transactionId,
       requestedBy,
       requestedByName,
       requestedByRole: role,
-      outletName: tx ? tx.outletName : 'Outlet',
-      amount: tx ? tx.totalAmount : 0,
+      outletName: tx.outletName,
+      amount: tx.totalAmount,
       reason,
       note,
       status: 'pending',
@@ -1226,125 +1348,219 @@ export class CafeLupeStore {
     };
     this.voidRequests.unshift(newReq);
     this.notify();
-    return newReq;
+    return { success: true, request: newReq };
   }
 
-  public decideVoidRequest(id: string, decision: 'approved' | 'rejected', adminName: string): void {
+  public decideVoidRequest(
+    id: string,
+    decision: 'approved' | 'rejected',
+    approverName: string
+  ): { success: boolean; error?: string } {
     const req = this.voidRequests.find((r) => r.id === id);
-    if (!req) return;
+    if (!req) return { success: false, error: 'Void request not found.' };
+
+    const tx = this.getTransactionById(req.transactionId);
+    if (decision === 'approved' && tx?.transactionStatus === 'paid') {
+      return { success: false, error: 'Paid transactions cannot be voided under Revision 004 immutability.' };
+    }
 
     this.voidRequests = this.voidRequests.map((r) =>
-      r.id === id ? { ...r, status: decision, decidedBy: adminName, decidedAt: new Date().toISOString() } : r
+      r.id === id ? { ...r, status: decision, decidedBy: approverName, decidedAt: new Date().toISOString() } : r
     );
 
     if (decision === 'approved') {
+      const nowIso = new Date().toISOString();
       this.transactions = this.transactions.map((t) =>
-        t.transactionID === req.transactionId
-          ? { ...t, transactionStatus: 'void', version: t.version + 1 }
+        t.transactionID === req.transactionId && t.transactionStatus !== 'paid'
+          ? {
+              ...t,
+              transactionStatus: 'void',
+              timerStoppedAt: t.timerStartedAt ? nowIso : t.timerStoppedAt,
+              timerEndsAt: null,
+              timerAcknowledged: true,
+              version: t.version + 1,
+            }
           : t
       );
     }
     this.notify();
+    return { success: true };
   }
 
-  // --- Workflows: Edit Requests (Front-Desk / Clerks -> Accountant Approval) ---
-  public getEditRequests(): EditRequest[] {
-    return [...this.editRequests];
-  }
-
-  public createEditRequest(
+  public voidPendingTransaction(
     transactionId: string,
-    requestedBy: string,
-    requestedByName: string,
-    changes: EditRequest['changes'],
-    note: string,
-    requestedByRole: UserRole = 'admin'
-  ): EditRequest {
-    const req: EditRequest = {
-      id: `edit-${Date.now()}`,
-      transactionId,
-      requestedBy,
-      requestedByName,
-      requestedByRole,
-      changes,
-      note,
-      status: 'pending',
-      createdAt: new Date().toISOString(),
-    };
-    this.editRequests.unshift(req);
+    _actorName: string
+  ): { success: boolean; error?: string } {
+    const tx = this.getTransactionById(transactionId);
+    if (!tx) return { success: false, error: 'Transaction not found.' };
+    if (tx.transactionStatus === 'paid') {
+      return { success: false, error: 'Paid transactions are immutable and cannot be voided.' };
+    }
+    if (tx.transactionStatus === 'void') {
+      return { success: false, error: 'Transaction is already void.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    this.transactions = this.transactions.map((t) =>
+      t.transactionID === transactionId
+        ? {
+            ...t,
+            transactionStatus: 'void',
+            timerStoppedAt: t.timerStartedAt ? nowIso : t.timerStoppedAt,
+            timerEndsAt: null,
+            timerAcknowledged: true,
+            version: t.version + 1,
+          }
+        : t
+    );
     this.notify();
-    return req;
+    return { success: true };
   }
 
-  public decideEditRequest(id: string, decision: 'approved' | 'rejected', accountantName: string): void {
-    const req = this.editRequests.find((r) => r.id === id);
-    if (!req) return;
+  // --- Accountant Money Borrowing & Reimbursement (Revision 004) ---
+  public getBorrowRecords(): BorrowRecord[] {
+    return [...this.borrowRecords];
+  }
 
-    this.editRequests = this.editRequests.map((r) =>
-      r.id === id ? { ...r, status: decision, decidedBy: accountantName, decidedAt: new Date().toISOString() } : r
+  public getActiveBorrowedTotal(outletSlug?: OutletSlug | 'all', targetDate?: string): number {
+    return round2(
+      this.borrowRecords
+        .filter((b) => {
+          if (b.status !== 'active') return false;
+          if (outletSlug && outletSlug !== 'all' && b.outletSlug !== outletSlug) return false;
+          if (targetDate && b.borrowedAt.slice(0, 10) !== targetDate) return false;
+          return true;
+        })
+        .reduce((acc, b) => acc + b.amount, 0)
+    );
+  }
+
+  public borrowFromOutlet(params: {
+    outletSlug: OutletSlug;
+    amount: number;
+    note: string;
+    borrowedBy: string;
+    borrowedById: string;
+  }): { success: boolean; borrowRecord?: BorrowRecord; transaction?: MasterTransaction; error?: string } {
+    const cleanAmount = round2(Number(params.amount) || 0);
+    if (cleanAmount <= 0) {
+      return { success: false, error: 'Borrow amount must be greater than zero.' };
+    }
+    if (!params.note.trim()) {
+      return { success: false, error: 'Please provide a reason/note for borrowing.' };
+    }
+    const outlet = this.getOutletBySlug(params.outletSlug);
+    if (!outlet) {
+      return { success: false, error: 'Selected outlet not found.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const borrowID = `brw-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`;
+    const transactionID = `BRW-${new Date().getFullYear()}-${String(this.transactions.length + 1).padStart(4, '0')}`;
+
+    const record: BorrowRecord = {
+      borrowID,
+      outletSlug: outlet.slug,
+      outletName: outlet.name,
+      amount: cleanAmount,
+      note: params.note.trim(),
+      masterTransactionId: transactionID,
+      status: 'active',
+      borrowedBy: params.borrowedBy,
+      borrowedAt: nowIso,
+    };
+
+    const ledgerTx: MasterTransaction = {
+      transactionID,
+      outletName: outlet.name,
+      outletSlug: outlet.slug,
+      outletService: `Borrowed Cash: ${params.note.trim()}`,
+      customerName: 'Accountant Cash Borrow',
+      employeeHandler: params.borrowedBy,
+      employeeId: params.borrowedById,
+      cashReceivedBy: params.borrowedBy,
+      transactionAmount: -cleanAmount,
+      discountApplied: false,
+      discount: 0,
+      totalAmount: -cleanAmount,
+      amountPaid: -cleanAmount,
+      balanceDue: 0,
+      transactionStatus: 'paid',
+      transactionDateTime: nowIso,
+      paymentArrangement: 'Full Payment',
+      paymentChannel: 'Cash',
+      initialPaymentMode: 'Cash',
+      outletRefTable: 'borrow_records',
+      outletRefId: borrowID,
+      paidAt: nowIso,
+      isBorrowEntry: true,
+      borrowId: borrowID,
+      borrowNote: params.note.trim(),
+      isReimbursed: false,
+      version: 1,
+    };
+
+    this.borrowRecords.unshift(record);
+    this.transactions.unshift(ledgerTx);
+    this.notify();
+    return { success: true, borrowRecord: record, transaction: ledgerTx };
+  }
+
+  public reimburseBorrow(
+    borrowIdOrTxId: string,
+    reimbursedBy: string
+  ): { success: boolean; error?: string } {
+    const record = this.borrowRecords.find(
+      (b) => b.borrowID === borrowIdOrTxId || b.masterTransactionId === borrowIdOrTxId
+    );
+    if (!record) return { success: false, error: 'Borrow record not found.' };
+    if (record.status === 'reimbursed') {
+      return { success: false, error: 'This borrowed amount has already been reimbursed.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    this.borrowRecords = this.borrowRecords.map((b) =>
+      b.borrowID === record.borrowID
+        ? { ...b, status: 'reimbursed', reimbursedBy, reimbursedAt: nowIso }
+        : b
     );
 
-    if (decision === 'approved') {
-      this.transactions = this.transactions.map((t) => {
-        if (t.transactionID !== req.transactionId) return t;
-        const newCustomer = req.changes.customerName !== undefined ? req.changes.customerName : t.customerName;
-        const newStatus = req.changes.transactionStatus || t.transactionStatus;
-        const newAmount = req.changes.transactionAmount !== undefined ? req.changes.transactionAmount : t.transactionAmount;
-        const newDiscount = req.changes.discount !== undefined ? req.changes.discount : t.discount;
-        const newTotal = req.changes.totalAmount !== undefined ? req.changes.totalAmount : round2(Math.max(0, newAmount - newDiscount));
-        const newPaid = newStatus === 'paid' ? newTotal : Math.min(t.amountPaid, newTotal);
-        return {
-          ...t,
-          customerName: newCustomer,
-          transactionStatus: newStatus,
-          transactionAmount: newAmount,
-          discount: newDiscount,
-          totalAmount: newTotal,
-          amountPaid: newPaid,
-          balanceDue: newStatus === 'void' ? 0 : round2(Math.max(0, newTotal - newPaid)),
-          version: t.version + 1,
-        };
-      });
-    }
+    this.transactions = this.transactions.map((t) =>
+      t.transactionID === record.masterTransactionId || t.borrowId === record.borrowID
+        ? {
+            ...t,
+            isReimbursed: true,
+            reimbursedBy,
+            reimbursedAt: nowIso,
+            outletService: `Reimbursed Cash Borrow: ${record.note}`,
+            version: t.version + 1,
+          }
+        : t
+    );
+
     this.notify();
+    return { success: true };
   }
 
-  // --- Accountant Direct Privileges (Revision 002: Accountant edits require no approval) ---
-  public accountantDirectUpdate(transactionId: string, updates: Partial<MasterTransaction>): void {
-    this.transactions = this.transactions.map((t) => {
-      if (t.transactionID !== transactionId) return t;
-      const amount = updates.transactionAmount !== undefined ? updates.transactionAmount : t.transactionAmount;
-      const discount = updates.discount !== undefined ? updates.discount : t.discount;
-      const total = updates.totalAmount !== undefined ? updates.totalAmount : round2(Math.max(0, amount - discount));
-      const status = updates.transactionStatus || t.transactionStatus;
-      const paid = status === 'paid' ? total : Math.min(t.amountPaid, total);
-      return {
-        ...t,
-        ...updates,
-        transactionAmount: amount,
-        discount,
-        totalAmount: total,
-        amountPaid: paid,
-        balanceDue: status === 'void' ? 0 : round2(Math.max(0, total - paid)),
-        version: t.version + 1,
-      };
-    });
+  // --- Persisted Cash Deposit Slips (Revision 004) ---
+  public getDepositSlipRecords(): DepositSlipRecord[] {
+    return [...this.depositSlipRecords];
+  }
+
+  public addDepositSlipRecord(
+    slip: Omit<DepositSlipRecord, 'slipID' | 'uploadedAt'>
+  ): DepositSlipRecord {
+    const entry: DepositSlipRecord = {
+      ...slip,
+      slipID: `SLP-${Date.now()}-${Math.random().toString(36).substring(2, 5).toUpperCase()}`,
+      uploadedAt: new Date().toISOString(),
+    };
+    this.depositSlipRecords.unshift(entry);
     this.notify();
+    return entry;
   }
 
-  public adminDirectUpdate(transactionId: string, updates: Partial<MasterTransaction>): void {
-    this.accountantDirectUpdate(transactionId, updates);
-  }
-
-  public adminDirectDelete(transactionId: string): void {
-    this.transactions = this.transactions.filter((t) => t.transactionID !== transactionId);
-    this.installments = this.installments.filter((i) => i.transactionId !== transactionId);
-    this.cashConfirmations = this.cashConfirmations.filter((c) => c.transactionId !== transactionId);
-    this.voidRequests = this.voidRequests.filter((v) => v.transactionId !== transactionId);
-    this.notify();
-  }
-
-  // --- AI Audit & Bank Reconciliation Persistence (Revision 002) ---
+  // --- AI Audit Logs ---
   public getAiAuditLogs(): AiAuditLog[] {
     return [...this.aiAuditLogs];
   }
@@ -1360,23 +1576,7 @@ export class CafeLupeStore {
     return entry;
   }
 
-  public getReconciliationBatches(outletId?: string): ReconciliationBatch[] {
-    if (!outletId) return [...this.reconciliationBatches];
-    return this.reconciliationBatches.filter((b) => b.outletId === outletId);
-  }
-
-  public addReconciliationBatch(batch: Omit<ReconciliationBatch, 'reconID' | 'createdAt'>): ReconciliationBatch {
-    const entry: ReconciliationBatch = {
-      ...batch,
-      reconID: `REC-${Date.now()}-${Math.random().toString(36).substring(2, 5).toUpperCase()}`,
-      createdAt: new Date().toISOString(),
-    };
-    this.reconciliationBatches.unshift(entry);
-    this.notify();
-    return entry;
-  }
-
-  // --- Centralized Sync Calendar Events (Revision 003) ---
+  // --- Centralized Sync Calendar Events (Revision 003-004) ---
   public getCalendarEvents(outletSlug?: OutletSlug | 'all'): CalendarEventRecord[] {
     if (!outletSlug || outletSlug === 'all') return [...this.calendarEvents];
     return this.calendarEvents.filter((c) => c.outletSlug === outletSlug);
@@ -1392,6 +1592,7 @@ export class CafeLupeStore {
     end?: string | null;
     allDay: boolean;
     notes?: string;
+    linkedTransactionId?: string | null;
     createdBy: string;
   }): CalendarEventRecord {
     const entry: CalendarEventRecord = {
@@ -1406,6 +1607,7 @@ export class CafeLupeStore {
       allDay: input.allDay,
       notes: input.notes?.trim() || '',
       status: 'scheduled',
+      linkedTransactionId: input.linkedTransactionId || null,
       createdBy: input.createdBy,
       createdAt: new Date().toISOString(),
     };
@@ -1449,30 +1651,30 @@ export class CafeLupeStore {
     this.genericRows = [];
     this.cashConfirmations = [...INITIAL_CASH_CONFIRMATIONS];
     this.voidRequests = [...INITIAL_VOID_REQUESTS];
-    this.editRequests = [];
     this.aiAuditLogs = [];
-    this.reconciliationBatches = [];
+    this.borrowRecords = [];
+    this.depositSlipRecords = [];
     this.calendarEvents = [...INITIAL_CALENDAR_EVENTS];
     this.notify();
   }
 
-  // --- Code Generators (Revision 002 Internal PHP & MySQL Schema Artifacts) ---
+  // --- Code Generators (Revision 004 MySQL Schema & PHP Service) ---
   public generateMySQLSchema(): string {
     return `-- =====================================================================
--- CAFE LUPE CENTRALIZED SALES REPORT AND TRANSACTION GATEWAY (REV 002)
+-- CAFE LUPE CENTRALIZED SALES REPORT AND TRANSACTION GATEWAY (REV 004)
 -- Complete Production MySQL / MariaDB Schema
 -- =====================================================================
 
 CREATE DATABASE IF NOT EXISTS \`cafelupe_gateway\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE \`cafelupe_gateway\`;
 
--- 1. Retained Role/Outlet Users (Front-Desk Admin, Accountant, Gym, F&B POS)
+-- 1. Role/Outlet Users (Admin, Front-Desk, Reservations, Accountant, Parking, F&B POS)
 CREATE TABLE IF NOT EXISTS \`users\` (
   \`id\` VARCHAR(50) PRIMARY KEY,
   \`name\` VARCHAR(100) NOT NULL,
   \`email\` VARCHAR(150) NOT NULL UNIQUE,
   \`password\` VARCHAR(255) NOT NULL,
-  \`role\` ENUM('staff', 'admin', 'accountant') NOT NULL DEFAULT 'staff',
+  \`role\` ENUM('staff', 'admin', 'frontdesk', 'reservations', 'accountant') NOT NULL DEFAULT 'staff',
   \`outlet_id\` VARCHAR(50) NULL,
   \`approval_status\` ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
   \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -1487,7 +1689,7 @@ CREATE TABLE IF NOT EXISTS \`outlets\` (
   \`is_active\` TINYINT(1) NOT NULL DEFAULT 1
 ) ENGINE=InnoDB;
 
--- 3. Master Transactions Ledger (Revision 002 Columns)
+-- 3. Immutable Master Transactions Ledger (Revision 004)
 CREATE TABLE IF NOT EXISTS \`transactions\` (
   \`transactionID\` VARCHAR(50) PRIMARY KEY,
   \`outletName\` VARCHAR(100) NOT NULL,
@@ -1503,7 +1705,7 @@ CREATE TABLE IF NOT EXISTS \`transactions\` (
   \`balanceDue\` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
   \`transactionStatus\` ENUM('pending', 'paid', 'void') NOT NULL DEFAULT 'pending',
   \`transactionDateTime\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  \`paymentArrangement\` ENUM('Full Payment', 'Down Payment') NOT NULL,
+  \`paymentArrangement\` ENUM('Full Payment', 'Down Payment', 'Pay Later') NOT NULL,
   \`paymentChannel\` ENUM('Cash', 'QRPh') NOT NULL,
   \`initial_payment_mode\` ENUM('Cash', 'QRPh') NULL,
   \`balance_payment_mode\` ENUM('Cash', 'QRPh') NULL,
@@ -1517,138 +1719,47 @@ CREATE TABLE IF NOT EXISTS \`transactions\` (
   \`timerEndsAt\` DATETIME NULL,
   \`timer_stopped_at\` DATETIME NULL,
   \`timerAcknowledged\` TINYINT(1) NOT NULL DEFAULT 0,
-  \`locked_by\` VARCHAR(50) NULL,
-  \`locked_at\` DATETIME NULL,
+  \`is_borrow_entry\` TINYINT(1) NOT NULL DEFAULT 0,
+  \`borrow_id\` VARCHAR(50) NULL,
+  \`is_reimbursed\` TINYINT(1) NOT NULL DEFAULT 0,
   \`version\` INT UNSIGNED NOT NULL DEFAULT 1,
   INDEX \`idx_tx_datetime\` (\`transactionDateTime\`),
   INDEX \`idx_tx_status\` (\`transactionStatus\`)
 ) ENGINE=InnoDB;
 
--- 3B. Split Payment Installments Table (Revision 002)
-CREATE TABLE IF NOT EXISTS \`payment_installments\` (
-  \`installmentID\` VARCHAR(50) PRIMARY KEY,
-  \`transaction_id\` VARCHAR(50) NOT NULL,
-  \`phase\` ENUM('initial', 'balance') NOT NULL,
-  \`payment_channel\` ENUM('Cash', 'QRPh') NOT NULL,
-  \`amount\` DECIMAL(10, 2) NOT NULL,
-  \`status\` ENUM('pending', 'confirmed', 'voided') NOT NULL DEFAULT 'pending',
-  \`cash_received_by\` VARCHAR(100) NULL,
-  \`qr_token\` VARCHAR(100) NULL,
-  \`paid_at\` DATETIME NULL,
-  \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY (\`transaction_id\`) REFERENCES \`transactions\`(\`transactionID\`) ON DELETE CASCADE
-) ENGINE=InnoDB;
-
--- 3C. AI Audit Logs & Per-Outlet Bank Reconciliation Batches (Revision 002)
-CREATE TABLE IF NOT EXISTS \`ai_audit_logs\` (
-  \`auditID\` VARCHAR(50) PRIMARY KEY,
-  \`audit_type\` ENUM('deposit_validation', 'financial_summary', 'forecast_plan', 'advisor_query') NOT NULL,
-  \`target_date\` DATE NULL,
-  \`system_total\` DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
-  \`extracted_total\` DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
-  \`discrepancy_amount\` DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
-  \`match_status\` ENUM('matched', 'conflict', 'info') NOT NULL DEFAULT 'info',
-  \`extracted_json\` JSON NULL,
-  \`summary_text\` TEXT NULL,
-  \`created_by\` VARCHAR(100) NOT NULL,
-  \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-) ENGINE=InnoDB;
-
-CREATE TABLE IF NOT EXISTS \`reconciliation_batches\` (
-  \`reconID\` VARCHAR(50) PRIMARY KEY,
-  \`outlet_id\` VARCHAR(50) NOT NULL,
-  \`outlet_name\` VARCHAR(100) NOT NULL,
-  \`start_date\` DATE NOT NULL,
-  \`end_date\` DATE NOT NULL,
-  \`statement_filename\` VARCHAR(255) NOT NULL,
-  \`extracted_entries_json\` JSON NULL,
-  \`comparison_results_json\` JSON NULL,
-  \`overall_status\` ENUM('matched', 'conflict') NOT NULL,
-  \`created_by\` VARCHAR(100) NOT NULL,
-  \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-) ENGINE=InnoDB;
-
-CREATE TABLE IF NOT EXISTS \`calendar_events\` (
-  \`calendarID\` VARCHAR(50) PRIMARY KEY,
+-- 3B. Borrow Money & Cash Deposit Slips (Revision 004)
+CREATE TABLE IF NOT EXISTS \`borrow_records\` (
+  \`borrowID\` VARCHAR(50) PRIMARY KEY,
   \`outlet_slug\` VARCHAR(50) NOT NULL,
   \`outlet_name\` VARCHAR(100) NOT NULL,
-  \`title\` VARCHAR(150) NOT NULL,
-  \`customer_name\` VARCHAR(150) NOT NULL,
-  \`category\` ENUM('Booking', 'Reservation', 'Tournament', 'Maintenance', 'Function') NOT NULL DEFAULT 'Booking',
-  \`start_at\` DATETIME NOT NULL,
-  \`end_at\` DATETIME NULL,
-  \`all_day\` TINYINT(1) NOT NULL DEFAULT 0,
-  \`notes\` TEXT NULL,
-  \`status\` ENUM('scheduled', 'ongoing', 'completed', 'cancelled') NOT NULL DEFAULT 'scheduled',
-  \`created_by\` VARCHAR(100) NOT NULL,
-  \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  \`amount\` DECIMAL(10, 2) NOT NULL,
+  \`note\` TEXT NOT NULL,
+  \`master_transaction_id\` VARCHAR(50) NOT NULL,
+  \`status\` ENUM('active', 'reimbursed') NOT NULL DEFAULT 'active',
+  \`borrowed_by\` VARCHAR(100) NOT NULL,
+  \`borrowed_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  \`reimbursed_by\` VARCHAR(100) NULL,
+  \`reimbursed_at\` DATETIME NULL
 ) ENGINE=InnoDB;
 
--- 4. Dedicated Outlet Child Tables (Revision 001)
-CREATE TABLE IF NOT EXISTS \`billiards_transactions\` (
-  \`billiardsID\` VARCHAR(50) PRIMARY KEY,
-  \`transaction_id\` VARCHAR(50) NOT NULL,
-  \`place\` ENUM('Without Aircon (₱200/hr)', 'With Aircon (₱400/hr)') NOT NULL,
-  \`hourly_rate\` DECIMAL(10, 2) NOT NULL,
-  \`hours\` INT NOT NULL DEFAULT 1,
-  FOREIGN KEY (\`transaction_id\`) REFERENCES \`transactions\`(\`transactionID\`) ON DELETE CASCADE
+CREATE TABLE IF NOT EXISTS \`deposit_slip_records\` (
+  \`slipID\` VARCHAR(50) PRIMARY KEY,
+  \`target_date\` DATE NOT NULL,
+  \`outlet_slug\` VARCHAR(50) NOT NULL,
+  \`outlet_name\` VARCHAR(100) NOT NULL,
+  \`filename\` VARCHAR(255) NOT NULL,
+  \`image_preview_url\` MEDIUMTEXT NOT NULL,
+  \`extracted_total\` DECIMAL(12, 2) NOT NULL,
+  \`reconciled_input_total\` DECIMAL(12, 2) NOT NULL,
+  \`fixed_total\` DECIMAL(12, 2) NOT NULL,
+  \`borrowed_deduction\` DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+  \`discrepancy\` DECIMAL(12, 2) NOT NULL,
+  \`status\` ENUM('balanced', 'surplus', 'deficit') NOT NULL,
+  \`uploaded_by\` VARCHAR(100) NOT NULL,
+  \`uploaded_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
-CREATE TABLE IF NOT EXISTS \`pickleball_transactions\` (
-  \`pickleballID\` VARCHAR(50) PRIMARY KEY,
-  \`transaction_id\` VARCHAR(50) NOT NULL,
-  \`court\` ENUM('Al Fresco (Ground Floor)', 'Indoor (2nd Floor)') NOT NULL,
-  \`pax\` INT NOT NULL DEFAULT 2,
-  \`hours\` INT NOT NULL DEFAULT 1,
-  \`paddle_rent\` INT NOT NULL DEFAULT 0,
-  \`ball_rent\` INT NOT NULL DEFAULT 0,
-  FOREIGN KEY (\`transaction_id\`) REFERENCES \`transactions\`(\`transactionID\`) ON DELETE CASCADE
-) ENGINE=InnoDB;
-
-CREATE TABLE IF NOT EXISTS \`tabletennis_transactions\` (
-  \`tabletennisID\` VARCHAR(50) PRIMARY KEY,
-  \`transaction_id\` VARCHAR(50) NOT NULL,
-  \`table_no\` VARCHAR(20) NOT NULL,
-  \`hourly_rate\` DECIMAL(10, 2) NOT NULL DEFAULT 250.00,
-  \`hours\` INT NOT NULL DEFAULT 1,
-  FOREIGN KEY (\`transaction_id\`) REFERENCES \`transactions\`(\`transactionID\`) ON DELETE CASCADE
-) ENGINE=InnoDB;
-
-CREATE TABLE IF NOT EXISTS \`ktv_transactions\` (
-  \`ktvID\` VARCHAR(50) PRIMARY KEY,
-  \`transaction_id\` VARCHAR(50) NOT NULL,
-  \`room\` ENUM('Room 1', 'Room 2', 'Room 3', 'Room 4') NOT NULL,
-  \`package_type\` ENUM('Custom Hourly', 'KTV 1 & 2 Package', 'KTV Suite 4 Package') NOT NULL,
-  \`package_consumable\` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
-  \`pax\` INT NOT NULL,
-  \`hours\` INT NOT NULL DEFAULT 1,
-  \`hourly_rate\` DECIMAL(10, 2) NOT NULL DEFAULT 1000.00,
-  \`package\` VARCHAR(150) NOT NULL,
-  FOREIGN KEY (\`transaction_id\`) REFERENCES \`transactions\`(\`transactionID\`) ON DELETE CASCADE
-) ENGINE=InnoDB;
-
-CREATE TABLE IF NOT EXISTS \`parking_transactions\` (
-  \`parkingID\` VARCHAR(50) PRIMARY KEY,
-  \`transaction_id\` VARCHAR(50) NOT NULL,
-  \`plate_number\` VARCHAR(20) NOT NULL,
-  \`vehicle_type\` ENUM('Car', 'Van', 'Truck', 'Tricycle', 'Motorcycle', 'Others') NOT NULL,
-  \`custom_vehicle_name\` VARCHAR(100) NULL,
-  \`wheel_count\` TINYINT NOT NULL DEFAULT 4,
-  \`parking_type\` ENUM('Day', 'Night', 'Overnight') NOT NULL,
-  \`is_checked_in_guest\` TINYINT(1) NOT NULL DEFAULT 0,
-  FOREIGN KEY (\`transaction_id\`) REFERENCES \`transactions\`(\`transactionID\`) ON DELETE CASCADE
-) ENGINE=InnoDB;
-
-CREATE TABLE IF NOT EXISTS \`pool_transactions\` (
-  \`poolID\` VARCHAR(50) PRIMARY KEY,
-  \`transaction_id\` VARCHAR(50) NOT NULL,
-  \`guest_type\` ENUM('Walk-in', 'Hotel Guest') NOT NULL,
-  \`adults\` INT NOT NULL DEFAULT 0,
-  \`children\` INT NOT NULL DEFAULT 0,
-  \`is_hostel_guest\` TINYINT(1) NOT NULL DEFAULT 0,
-  FOREIGN KEY (\`transaction_id\`) REFERENCES \`transactions\`(\`transactionID\`) ON DELETE CASCADE
-) ENGINE=InnoDB;
-
+-- 4. Hostel & Events Revised Child Tables (Revision 004)
 CREATE TABLE IF NOT EXISTS \`hostel_transactions\` (
   \`hostelID\` VARCHAR(50) PRIMARY KEY,
   \`transaction_id\` VARCHAR(50) NOT NULL,
@@ -1656,46 +1767,30 @@ CREATE TABLE IF NOT EXISTS \`hostel_transactions\` (
   \`room_rate_per_night\` DECIMAL(10, 2) NOT NULL,
   \`booking_source\` ENUM('Walk-in', 'Agoda', 'Traveloka') NOT NULL DEFAULT 'Walk-in',
   \`check_in\` DATE NOT NULL,
+  \`check_in_time\` TIME NOT NULL DEFAULT '14:00:00',
   \`check_out\` DATE NOT NULL,
+  \`check_out_time\` TIME NOT NULL DEFAULT '12:00:00',
   \`number_of_nights\` INT NOT NULL DEFAULT 1,
   \`amenities\` VARCHAR(100) NULL,
   \`vat_included\` TINYINT(1) NOT NULL DEFAULT 1,
   FOREIGN KEY (\`transaction_id\`) REFERENCES \`transactions\`(\`transactionID\`) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
-CREATE TABLE IF NOT EXISTS \`gym_transactions\` (
-  \`gymID\` VARCHAR(50) PRIMARY KEY,
-  \`transaction_id\` VARCHAR(50) NOT NULL,
-  \`age\` INT NOT NULL,
-  \`membership_start\` DATE NOT NULL,
-  \`service_category\` ENUM('Annual Membership', 'Monthly Package', 'Per-Session Training', 'Self-Train Session') NOT NULL,
-  \`membership_type\` VARCHAR(60) NOT NULL,
-  \`plan\` VARCHAR(100) NOT NULL,
-  \`client_status\` VARCHAR(50) NOT NULL,
-  \`trainer_program\` VARCHAR(100) NULL,
-  \`inclusions\` JSON NULL,
-  FOREIGN KEY (\`transaction_id\`) REFERENCES \`transactions\`(\`transactionID\`) ON DELETE CASCADE
-) ENGINE=InnoDB;
-
-CREATE TABLE IF NOT EXISTS \`fnb_transactions\` (
-  \`fnbID\` VARCHAR(50) PRIMARY KEY,
-  \`transaction_id\` VARCHAR(50) NOT NULL,
-  \`audited_to\` ENUM('Walk-in Client', 'Function Guest', 'KTV Room User') NOT NULL,
-  \`table_or_room_no\` VARCHAR(50) NULL,
-  \`order_items\` JSON NOT NULL,
-  \`total_pax\` INT NOT NULL DEFAULT 1,
-  \`valid_id_count\` INT NOT NULL DEFAULT 0,
-  \`receipt_printed_at\` DATETIME NULL,
-  FOREIGN KEY (\`transaction_id\`) REFERENCES \`transactions\`(\`transactionID\`) ON DELETE CASCADE
-) ENGINE=InnoDB;
-
 CREATE TABLE IF NOT EXISTS \`events_transactions\` (
   \`eventsID\` VARCHAR(50) PRIMARY KEY,
   \`transaction_id\` VARCHAR(50) NOT NULL,
-  \`event_type\` VARCHAR(100) NOT NULL,
+  \`contact_person\` VARCHAR(120) NOT NULL,
+  \`pax\` INT NOT NULL,
+  \`mobile_number\` VARCHAR(30) NOT NULL,
+  \`email_address\` VARCHAR(150) NOT NULL,
+  \`event_title\` VARCHAR(150) NOT NULL,
+  \`time_range_start\` TIME NOT NULL,
+  \`time_range_end\` TIME NOT NULL,
+  \`specific_time_start\` TIME NOT NULL,
   \`event_date\` DATE NOT NULL,
-  \`headcount\` INT NOT NULL,
-  \`space_reserved\` VARCHAR(120) NOT NULL,
+  \`venue\` ENUM('KTV1', 'KTV2', 'KTV4', 'Billiards', 'Spin Room', 'Dine-in Area') NOT NULL,
+  \`category\` VARCHAR(150) NOT NULL,
+  \`fnb_items\` JSON NOT NULL,
   FOREIGN KEY (\`transaction_id\`) REFERENCES \`transactions\`(\`transactionID\`) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 `;
@@ -1704,8 +1799,8 @@ CREATE TABLE IF NOT EXISTS \`events_transactions\` (
   public generatePHPService(): string {
     return `<?php
 /**
- * Cafe Lupe Centralized Sales Report and Transaction Gateway System (Revision 001)
- * Production PHP 8 Backend Service
+ * Cafe Lupe Centralized Sales Report and Transaction Gateway System (Revision 004)
+ * Production PHP 8 Backend Service with Transaction Immutability Enforcement
  */
 
 declare(strict_types=1);
@@ -1718,69 +1813,22 @@ use Exception;
 class TransactionService {
     public function __construct(private readonly PDO $db) {}
 
-    public static function calculateDiscount(float $sellingPrice, bool $discountApplied): array {
-        $clean = max(0.0, round($sellingPrice, 2));
-        if (!$discountApplied) {
-            return ['discount' => 0.0, 'totalAmount' => $clean];
-        }
-        $final = round(($clean / 1.12) * 0.80, 2);
-        return ['discount' => round(max(0.0, $clean - $final), 2), 'totalAmount' => $final];
-    }
-
-    public function payBalance(string $transactionID, string $channel, ?string $cashReceivedBy = null): array {
-        $stmt = $this->db->prepare("SELECT * FROM transactions WHERE transactionID = :id LIMIT 1");
+    public function voidPendingTransaction(string $transactionID): array {
+        $stmt = $this->db->prepare("SELECT transactionStatus FROM transactions WHERE transactionID = :id LIMIT 1");
         $stmt->execute([':id' => $transactionID]);
         $tx = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$tx) {
             throw new Exception('Transaction not found.');
         }
-
-        if ($channel === 'Cash') {
-            $upd = $this->db->prepare(
-                "UPDATE transactions SET paymentChannel = 'Cash', cashReceivedBy = :rx,
-                 amountPaid = totalAmount, balanceDue = 0, transactionStatus = 'paid',
-                 paid_at = NOW(), version = version + 1 WHERE transactionID = :id"
-            );
-            $upd->execute([':rx' => $cashReceivedBy ?? $tx['employeeHandler'], ':id' => $transactionID]);
-            return ['status' => 'paid', 'balanceDue' => 0.0];
+        if ($tx['transactionStatus'] === 'paid') {
+            throw new Exception('Paid transactions are immutable and cannot be voided.');
         }
-
-        return ['status' => 'pending', 'qr_token' => $tx['qr_token']];
-    }
-
-    public function extendTimedSession(string $transactionID, int $additionalHours): array {
-        $stmt = $this->db->prepare("SELECT * FROM transactions WHERE transactionID = :id LIMIT 1");
-        $stmt->execute([':id' => $transactionID]);
-        $tx = $stmt->fetch(PDO::FETCH_ASSOC);
-        if (!$tx) {
-            throw new Exception('Transaction not found.');
-        }
-
-        $hourlyRate = (float)($tx['hourlyRate'] ?? 0);
-        $newSelling = round((float)$tx['transactionAmount'] + ($hourlyRate * $additionalHours), 2);
-        $pricing = self::calculateDiscount($newSelling, (bool)$tx['discountApplied']);
-        $balanceDue = round(max(0.0, $pricing['totalAmount'] - (float)$tx['amountPaid']), 2);
-        $nextStatus = $balanceDue > 0 ? 'pending' : $tx['transactionStatus'];
 
         $upd = $this->db->prepare(
-            "UPDATE transactions SET transactionAmount = :amt, discount = :disc, totalAmount = :total,
-             balanceDue = :bal, transactionStatus = :st,
-             timerDurationMinutes = COALESCE(timerDurationMinutes, 0) + :mins,
-             timerEndsAt = DATE_ADD(GREATEST(NOW(), COALESCE(timerEndsAt, NOW())), INTERVAL :hrs HOUR),
-             timerAcknowledged = 0, version = version + 1 WHERE transactionID = :id"
+            "UPDATE transactions SET transactionStatus = 'void', timerEndsAt = NULL, version = version + 1 WHERE transactionID = :id"
         );
-        $upd->execute([
-            ':amt' => $newSelling,
-            ':disc' => $pricing['discount'],
-            ':total' => $pricing['totalAmount'],
-            ':bal' => $balanceDue,
-            ':st' => $nextStatus,
-            ':mins' => $additionalHours * 60,
-            ':hrs' => $additionalHours,
-            ':id' => $transactionID,
-        ]);
-
-        return ['totalAmount' => $pricing['totalAmount'], 'balanceDue' => $balanceDue];
+        $upd->execute([':id' => $transactionID]);
+        return ['status' => 'void'];
     }
 }
 `;

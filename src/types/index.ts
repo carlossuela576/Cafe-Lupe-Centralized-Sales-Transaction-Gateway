@@ -1,9 +1,9 @@
 /**
  * Cafe Lupe Centralized Sales Report and Transaction Gateway System
- * Data Models & Schemas (Revision 001)
+ * Data Models & Schemas (Revision 004)
  */
 
-export type UserRole = 'staff' | 'admin' | 'accountant';
+export type UserRole = 'staff' | 'admin' | 'frontdesk' | 'reservations' | 'accountant';
 export type UserApprovalStatus = 'pending' | 'approved' | 'rejected';
 
 export interface User {
@@ -12,14 +12,14 @@ export interface User {
   email: string;
   password?: string;
   role: UserRole;
-  outletId: string | null; // null for Front-Desk (admin) & Accountant
+  outletId: string | null; // null for Admin, Front-Desk, Reservations, & Accountant
   outletName?: string;
   approvalStatus: UserApprovalStatus;
   createdAt: string;
 }
 
 export type TransactionStatus = 'pending' | 'paid' | 'void';
-export type PaymentArrangement = 'Full Payment' | 'Down Payment';
+export type PaymentArrangement = 'Full Payment' | 'Down Payment' | 'Pay Later';
 export type PaymentChannel = 'Cash' | 'QRPh';
 
 export type OutletSlug =
@@ -55,7 +55,7 @@ export interface ServicePreset {
   isActive: boolean;
 }
 
-// Master Unified Transaction Record (R1, NFR7-NFR9, Rev 001)
+// Master Unified Transaction Record (R1, NFR7-NFR9, Rev 001-004)
 export interface MasterTransaction {
   transactionID: string;
   outletName: string;
@@ -66,10 +66,10 @@ export interface MasterTransaction {
   employeeId: string;
   cashReceivedBy?: string | null;
 
-  transactionAmount: number; // Selling price before discount
+  transactionAmount: number; // Selling price before discount (negative if borrow entry)
   discountApplied: boolean;
   discount: number;
-  totalAmount: number; // Final amount payable
+  totalAmount: number; // Final amount payable (negative if borrow entry)
   amountPaid: number;
   balanceDue: number;
 
@@ -96,7 +96,15 @@ export interface MasterTransaction {
   timerStoppedAt?: string | null;
   timerAcknowledged?: boolean;
 
-  // Concurrency & Lockout (NFR4-NFR6)
+  // Borrow Money Metadata (Revision 004)
+  isBorrowEntry?: boolean;
+  borrowId?: string | null;
+  borrowNote?: string | null;
+  isReimbursed?: boolean;
+  reimbursedAt?: string | null;
+  reimbursedBy?: string | null;
+
+  // Concurrency & Version (NFR4-NFR6)
   lockedBy?: string | null;
   lockedByName?: string | null;
   lockedAt?: string | null;
@@ -128,7 +136,9 @@ export interface HostelTransaction {
   roomRatePerNight: number;
   bookingSource: 'Walk-in' | 'Agoda' | 'Traveloka';
   checkIn: string;
+  checkInTime: string;
   checkOut: string;
+  checkOutTime: string;
   numberOfNights: number;
   amenities: string;
   vatIncluded: boolean;
@@ -262,21 +272,31 @@ export interface ParkingTransaction {
   isCheckedInGuest: boolean;
 }
 
-// 10. Events & Location Rentals
+// 10. Events & Location Rentals (Revision 004 Rework)
+export type EventsVenueChoice =
+  | 'KTV1'
+  | 'KTV2'
+  | 'KTV4'
+  | 'Billiards'
+  | 'Spin Room'
+  | 'Dine-in Area';
+
 export interface EventsTransaction {
   eventsID: string;
   transactionId: string;
-  eventType:
-    | 'Pre-Christmas Party'
-    | 'Corporate Event'
-    | 'Concert'
-    | 'TV Show Location'
-    | 'Indie Film Shoot'
-    | 'Commercial Shoot'
-    | 'Private Birthday/Celebration';
+  contactPerson: string;
+  pax: number;
+  mobileNumber: string;
+  emailAddress: string;
+  eventTitle: string;
+  timeRangeStart: string;
+  timeRangeEnd: string;
+  specificTimeStart: string;
   eventDate: string;
-  headcount: number;
-  spaceReserved: string;
+  venue: EventsVenueChoice | string;
+  category: string;
+  fnbItems: string[];
+  fnbItemsRaw: string;
 }
 
 // Generic Template for Dynamic Outlets (FR88)
@@ -298,27 +318,6 @@ export interface VoidRequest {
   amount: number;
   reason: string;
   note?: string;
-  status: 'pending' | 'approved' | 'rejected';
-  decidedBy?: string | null;
-  decidedAt?: string | null;
-  createdAt: string;
-}
-
-export interface EditRequest {
-  id: string;
-  transactionId: string;
-  requestedBy: string;
-  requestedByName: string;
-  requestedByRole?: UserRole;
-  changes: {
-    customerName?: string;
-    transactionStatus?: TransactionStatus;
-    transactionAmount?: number;
-    discount?: number;
-    totalAmount?: number;
-    notes?: string;
-  };
-  note: string;
   status: 'pending' | 'approved' | 'rejected';
   decidedBy?: string | null;
   decidedAt?: string | null;
@@ -353,7 +352,7 @@ export interface PaymentInstallment {
   createdAt: string;
 }
 
-// AI Audit & Bank Reconciliation Persistence (Revision 002)
+// AI Audit Persistence (Revision 002-004)
 export interface AiAuditLog {
   auditID: string;
   auditType: 'deposit_validation' | 'financial_summary' | 'forecast_plan' | 'advisor_query';
@@ -368,34 +367,51 @@ export interface AiAuditLog {
   createdAt: string;
 }
 
-export interface ReconciliationEntryComparison {
-  referenceId: string;
-  date: string;
-  description: string;
-  systemAmount: number | null;
-  statementAmount: number | null;
-  status: 'matched' | 'conflict';
-  reason: string;
-}
-
-export interface ReconciliationBatch {
-  reconID: string;
-  outletId: string;
+// Accountant Money Borrowing (Revision 004)
+export interface BorrowRecord {
+  borrowID: string;
+  outletSlug: OutletSlug;
   outletName: string;
-  startDate: string;
-  endDate: string;
-  statementFilename: string;
-  extractedEntriesJson: Array<Record<string, any>>;
-  comparisonResultsJson: ReconciliationEntryComparison[];
-  overallStatus: 'matched' | 'conflict';
-  summaryNote?: string;
-  statementTotal?: number;
-  systemTotal?: number;
-  createdBy: string;
-  createdAt: string;
+  amount: number;
+  note: string;
+  masterTransactionId: string;
+  status: 'active' | 'reimbursed';
+  borrowedBy: string;
+  borrowedAt: string;
+  reimbursedBy?: string | null;
+  reimbursedAt?: string | null;
 }
 
-// Centralized Sync Calendar Events (Revision 003)
+// Persisted Cash Deposit Slips (Revision 004 - Admin Audit Viewer)
+export interface DepositSlipRecord {
+  slipID: string;
+  targetDate: string;
+  outletSlug: OutletSlug | 'all';
+  outletName: string;
+  filename: string;
+  imagePreviewUrl: string;
+  extractedTotal: number;
+  reconciledInputTotal: number;
+  fixedTotal: number;
+  borrowedDeduction: number;
+  discrepancy: number;
+  status: 'balanced' | 'surplus' | 'deficit';
+  uploadedBy: string;
+  uploadedAt: string;
+}
+
+// Space / Room / Table Real-time Availability (Revision 004)
+export interface SpaceUnitStatus {
+  outletSlug: OutletSlug;
+  outletName: string;
+  unitName: string;
+  status: 'available' | 'occupied';
+  occupiedBy?: string | null;
+  transactionId?: string | null;
+  endsAt?: string | null;
+}
+
+// Centralized Sync Calendar Events (Revision 003-004)
 export type CalendarEventCategory =
   | 'Booking'
   | 'Reservation'
@@ -415,6 +431,7 @@ export interface CalendarEventRecord {
   allDay: boolean;
   notes?: string;
   status: 'scheduled' | 'ongoing' | 'completed' | 'cancelled';
+  linkedTransactionId?: string | null;
   createdBy: string;
   createdAt: string;
 }

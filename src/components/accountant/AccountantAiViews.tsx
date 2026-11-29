@@ -1,10 +1,11 @@
 import React, { useState, useMemo } from 'react';
 import {
   MasterTransaction,
-  Outlet,
+  OutletSlug,
   User,
   AiAuditLog,
-  ReconciliationBatch,
+  BorrowRecord,
+  DepositSlipRecord,
 } from '../../types';
 import { store, round2 } from '../../db/store';
 import { StatTile } from '../common/StatTile';
@@ -13,6 +14,7 @@ import {
   downloadFinancialPdfReport,
   FinancialReportAiSummary,
 } from '../../utils/pdfReport';
+import { formatDateTimeManila, getManilaTodayDateString } from '../../utils/timeFormat';
 import {
   Upload,
   CheckCircle2,
@@ -25,9 +27,14 @@ import {
   Bot,
   Eye,
   Loader2,
+  Search,
+  ChevronDown,
+  Save,
 } from 'lucide-react';
 
-async function fileToBase64(file: File): Promise<{ base64: string; mimeType: string; previewUrl: string }> {
+async function fileToBase64(
+  file: File
+): Promise<{ base64: string; mimeType: string; previewUrl: string }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -45,16 +52,19 @@ async function fileToBase64(file: File): Promise<{ base64: string; mimeType: str
   });
 }
 
-function getLocalDateKey(isoStr: string): string {
-  const d = new Date(isoStr);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-function getTodayDateKey(): string {
-  return getLocalDateKey(new Date().toISOString());
+function getManilaDateKey(isoStr: string): string {
+  const ms = new Date(isoStr).getTime();
+  if (Number.isNaN(ms)) return '';
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Manila',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(ms));
+  } catch {
+    return isoStr.slice(0, 10);
+  }
 }
 
 const SHORT_OUTLET_LABELS: Record<string, string> = {
@@ -70,68 +80,100 @@ const SHORT_OUTLET_LABELS: Record<string, string> = {
   events: 'Events',
 };
 
+function formatPhp(val: number): string {
+  return `₱${Math.abs(val).toLocaleString('en-PH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
 // =========================================================================
-// 1. DAILY CASH DEPOSIT VALIDATION
+// 1. CASH DEPOSIT VALIDATION (Revision 004 Rework)
 // =========================================================================
-export const DepositValidationView: React.FC<{
+export const CashDepositValidationView: React.FC<{
   user: User;
   transactions: MasterTransaction[];
+  borrowRecords: BorrowRecord[];
+  depositSlips: DepositSlipRecord[];
   onInspectTx: (tx: MasterTransaction) => void;
-}> = ({ user, transactions, onInspectTx }) => {
-  const [targetDate, setTargetDate] = useState<string>(getTodayDateKey());
+}> = ({ user, transactions, borrowRecords, depositSlips, onInspectTx }) => {
+  const outlets = store.getOutlets();
+  const [targetDate, setTargetDate] = useState<string>(getManilaTodayDateString());
+  const [outletFilter, setOutletFilter] = useState<OutletSlug | 'all'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
   const [slipFile, setSlipFile] = useState<File | null>(null);
   const [slipPreview, setSlipPreview] = useState<string | null>(null);
   const [slipBase64, setSlipBase64] = useState<{ base64: string; mimeType: string } | null>(null);
+  const [reconciledInput, setReconciledInput] = useState<string>('');
+  const [extractedJson, setExtractedJson] = useState<Record<string, any> | null>(null);
+  const [extractedTotalFromAi, setExtractedTotalFromAi] = useState<number>(0);
+
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [latestAudit, setLatestAudit] = useState<AiAuditLog | null>(null);
+  const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [auditLogs, setAuditLogs] = useState<AiAuditLog[]>(() =>
     store.getAiAuditLogs().filter((l) => l.auditType === 'deposit_validation')
   );
 
-  const dayCashEntries = useMemo(() => {
+  // Collect all non-borrow, non-void cash collections for the chosen date
+  const allDayCashEntries = useMemo(() => {
     const installments = store.getInstallments();
     const matchedTxIds = new Set<string>();
     const entries: Array<{
       transactionID: string;
+      outletSlug: OutletSlug;
       outletName: string;
+      outletService: string;
       customerName: string;
       amount: number;
       cashReceivedBy: string;
       phaseLabel: string;
+      status: string;
+      dateTime: string;
       tx: MasterTransaction;
     }> = [];
 
     installments.forEach((inst) => {
       if (inst.paymentChannel !== 'Cash' || inst.status !== 'confirmed') return;
       const dateSource = inst.paidAt || inst.createdAt;
-      if (getLocalDateKey(dateSource) !== targetDate) return;
+      if (getManilaDateKey(dateSource) !== targetDate) return;
       const tx = transactions.find((t) => t.transactionID === inst.transactionId);
-      if (!tx || tx.transactionStatus === 'void') return;
+      if (!tx || tx.transactionStatus === 'void' || tx.isBorrowEntry) return;
       matchedTxIds.add(tx.transactionID);
       entries.push({
         transactionID: tx.transactionID,
+        outletSlug: tx.outletSlug,
         outletName: tx.outletName,
+        outletService: tx.outletService,
         customerName: tx.customerName,
         amount: inst.amount,
         cashReceivedBy: inst.cashReceivedBy || tx.cashReceivedBy || tx.employeeHandler,
         phaseLabel: inst.phase === 'initial' ? 'Initial' : 'Balance',
+        status: tx.transactionStatus,
+        dateTime: dateSource,
         tx,
       });
     });
 
-    // Fallback for any paid/partial Cash transaction created on targetDate without an installment row
+    // Fallback for cash transactions without matching installment rows
     transactions.forEach((tx) => {
       if (matchedTxIds.has(tx.transactionID)) return;
-      if (tx.transactionStatus === 'void' || tx.paymentChannel !== 'Cash' || tx.amountPaid <= 0) return;
-      if (getLocalDateKey(tx.paidAt || tx.transactionDateTime) !== targetDate) return;
+      if (tx.transactionStatus === 'void' || tx.isBorrowEntry) return;
+      if (tx.paymentChannel !== 'Cash' || tx.amountPaid <= 0) return;
+      const dateSource = tx.paidAt || tx.transactionDateTime;
+      if (getManilaDateKey(dateSource) !== targetDate) return;
       entries.push({
         transactionID: tx.transactionID,
+        outletSlug: tx.outletSlug,
         outletName: tx.outletName,
+        outletService: tx.outletService,
         customerName: tx.customerName,
         amount: tx.amountPaid,
         cashReceivedBy: tx.cashReceivedBy || tx.employeeHandler,
         phaseLabel: 'Full',
+        status: tx.transactionStatus,
+        dateTime: dateSource,
         tx,
       });
     });
@@ -139,12 +181,112 @@ export const DepositValidationView: React.FC<{
     return entries;
   }, [transactions, targetDate]);
 
-  const systemCashTotal = round2(dayCashEntries.reduce((sum, e) => sum + e.amount, 0));
+  // Scoped entries by outlet filter
+  const outletScopedEntries = useMemo(() => {
+    if (outletFilter === 'all') return allDayCashEntries;
+    return allDayCashEntries.filter((e) => e.outletSlug === outletFilter);
+  }, [allDayCashEntries, outletFilter]);
+
+  // Multi-attribute search on scoped entries
+  const filteredEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return outletScopedEntries;
+    return outletScopedEntries.filter((e) => {
+      const formattedTime = formatDateTimeManila(e.dateTime).toLowerCase();
+      return (
+        e.transactionID.toLowerCase().includes(q) ||
+        e.customerName.toLowerCase().includes(q) ||
+        e.outletName.toLowerCase().includes(q) ||
+        e.outletService.toLowerCase().includes(q) ||
+        e.cashReceivedBy.toLowerCase().includes(q) ||
+        e.status.toLowerCase().includes(q) ||
+        String(e.amount).includes(q) ||
+        formattedTime.includes(q)
+      );
+    });
+  }, [outletScopedEntries, searchQuery]);
+
+  // Per-outlet daily cash summary cards
+  const perOutletSummary = useMemo(() => {
+    return outlets.map((o) => {
+      const entries = allDayCashEntries.filter((e) => e.outletSlug === o.slug);
+      const grossCash = round2(entries.reduce((sum, e) => sum + e.amount, 0));
+      const borrowed = round2(
+        borrowRecords
+          .filter(
+            (b) =>
+              b.status === 'active' &&
+              b.outletSlug === o.slug &&
+              (getManilaDateKey(b.borrowedAt) === targetDate ||
+                b.borrowedAt.slice(0, 10) === targetDate)
+          )
+          .reduce((sum, b) => sum + b.amount, 0)
+      );
+      return {
+        outlet: o,
+        count: entries.length,
+        grossCash,
+        borrowed,
+        netFixed: round2(grossCash - borrowed),
+      };
+    });
+  }, [outlets, allDayCashEntries, borrowRecords, targetDate]);
+
+  const originalSalesTotal = round2(
+    outletScopedEntries.reduce((sum, e) => sum + e.amount, 0)
+  );
+
+  const activeBorrowedTotal = useMemo(() => {
+    return round2(
+      borrowRecords
+        .filter((b) => {
+          if (b.status !== 'active') return false;
+          if (outletFilter !== 'all' && b.outletSlug !== outletFilter) return false;
+          return (
+            getManilaDateKey(b.borrowedAt) === targetDate ||
+            b.borrowedAt.slice(0, 10) === targetDate
+          );
+        })
+        .reduce((sum, b) => sum + b.amount, 0)
+    );
+  }, [borrowRecords, outletFilter, targetDate]);
+
+  const fixedTotal = round2(originalSalesTotal - activeBorrowedTotal);
+
+  const parsedReconciledInput =
+    reconciledInput.trim() === '' ? null : Number(reconciledInput);
+  const hasValidInput =
+    parsedReconciledInput !== null && !Number.isNaN(parsedReconciledInput);
+  const discrepancy = hasValidInput
+    ? round2(parsedReconciledInput - fixedTotal)
+    : 0;
+
+  const liveStatus: 'balanced' | 'surplus' | 'deficit' | 'pending' = !hasValidInput
+    ? 'pending'
+    : Math.abs(discrepancy) < 0.01
+    ? 'balanced'
+    : discrepancy > 0
+    ? 'surplus'
+    : 'deficit';
+
+  const liveComparisonLabel = !hasValidInput
+    ? 'Awaiting amount'
+    : liveStatus === 'balanced'
+    ? 'balanced'
+    : liveStatus === 'surplus'
+    ? `+ ${formatPhp(discrepancy)}`
+    : `- ${formatPhp(discrepancy)}`;
+
+  const selectedOutletName =
+    outletFilter === 'all'
+      ? 'All Outlets'
+      : outlets.find((o) => o.slug === outletFilter)?.name || outletFilter;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setErrorMsg(null);
+    setSavedMsg(null);
     setSlipFile(file);
     try {
       const parsed = await fileToBase64(file);
@@ -155,13 +297,40 @@ export const DepositValidationView: React.FC<{
     }
   };
 
+  const persistDepositRecord = (
+    inputAmount: number,
+    aiExtractedAmount: number,
+    previewUrl: string,
+    filename: string
+  ) => {
+    const diff = round2(inputAmount - fixedTotal);
+    const status: DepositSlipRecord['status'] =
+      Math.abs(diff) < 0.01 ? 'balanced' : diff > 0 ? 'surplus' : 'deficit';
+
+    store.addDepositSlipRecord({
+      targetDate,
+      outletSlug: outletFilter,
+      outletName: selectedOutletName,
+      filename,
+      imagePreviewUrl: previewUrl,
+      extractedTotal: aiExtractedAmount,
+      reconciledInputTotal: inputAmount,
+      fixedTotal,
+      borrowedDeduction: activeBorrowedTotal,
+      discrepancy: diff,
+      status,
+      uploadedBy: user.name,
+    });
+  };
+
   const handleValidateDeposit = async () => {
-    if (!slipBase64) {
+    if (!slipBase64 || !slipPreview) {
       setErrorMsg('Please upload a bank deposit slip image first.');
       return;
     }
     setIsAnalyzing(true);
     setErrorMsg(null);
+    setSavedMsg(null);
     try {
       const resp = await fetch('/api/ai/deposit-validate', {
         method: 'POST',
@@ -170,8 +339,8 @@ export const DepositValidationView: React.FC<{
           targetDate,
           imageBase64: slipBase64.base64,
           mimeType: slipBase64.mimeType,
-          systemCashTotal,
-          systemCashTransactions: dayCashEntries.map((e) => ({
+          systemCashTotal: fixedTotal,
+          systemCashTransactions: outletScopedEntries.map((e) => ({
             transactionID: e.transactionID,
             outletName: e.outletName,
             customerName: e.customerName,
@@ -185,22 +354,41 @@ export const DepositValidationView: React.FC<{
         throw new Error(data.error || 'Deposit validation request failed.');
       }
 
-      const saved = store.addAiAuditLog({
+      const aiExtracted = round2(Number(data.extractedTotal ?? 0));
+      setExtractedTotalFromAi(aiExtracted);
+      setExtractedJson(data.extracted || {});
+      setReconciledInput(aiExtracted.toFixed(2));
+
+      const diff = round2(aiExtracted - fixedTotal);
+      const isMatch = Math.abs(diff) < 0.01;
+
+      store.addAiAuditLog({
         auditType: 'deposit_validation',
         targetDate,
-        systemTotal: Number(data.systemTotal ?? systemCashTotal),
-        extractedTotal: Number(data.extractedTotal ?? 0),
-        discrepancyAmount: Number(data.discrepancyAmount ?? 0),
-        matchStatus: data.matchStatus === 'matched' ? 'matched' : 'conflict',
+        systemTotal: fixedTotal,
+        extractedTotal: aiExtracted,
+        discrepancyAmount: diff,
+        matchStatus: isMatch ? 'matched' : 'conflict',
         extractedJson: data.extracted || {},
         summaryText:
           data.extracted?.notes ||
-          `Slip ${data.matchStatus === 'matched' ? 'matched' : 'has variance'} against system cash ledger.`,
+          `${selectedOutletName}: Slip ${isMatch ? 'balanced' : `variance ${diff >= 0 ? '+' : '-'}${formatPhp(diff)}`}.`,
         createdBy: user.name,
       });
 
-      setLatestAudit(saved);
-      setAuditLogs(store.getAiAuditLogs().filter((l) => l.auditType === 'deposit_validation'));
+      persistDepositRecord(
+        aiExtracted,
+        aiExtracted,
+        slipPreview,
+        slipFile?.name || `deposit-${targetDate}.png`
+      );
+
+      setAuditLogs(
+        store.getAiAuditLogs().filter((l) => l.auditType === 'deposit_validation')
+      );
+      setSavedMsg(
+        `Slip extracted (${formatPhp(aiExtracted)}) and logged for Admin audit. You may still adjust the Reconciled Amount below.`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to validate deposit slip.');
     } finally {
@@ -208,65 +396,198 @@ export const DepositValidationView: React.FC<{
     }
   };
 
+  const handleSaveManualAdjustment = () => {
+    if (!hasValidInput || parsedReconciledInput === null) {
+      setErrorMsg('Enter a valid reconciled amount before saving.');
+      return;
+    }
+    setErrorMsg(null);
+    persistDepositRecord(
+      round2(parsedReconciledInput),
+      extractedTotalFromAi || round2(parsedReconciledInput),
+      slipPreview || '',
+      slipFile?.name || `manual-recon-${targetDate}`
+    );
+    setSavedMsg(
+      `Saved reconciliation record (${liveComparisonLabel}) for ${selectedOutletName} on ${targetDate}.`
+    );
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Header & Controls */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
-            Daily cash deposit validation
+            Cash Deposit Validation
           </h1>
           <p className="text-xs text-gray-500 mt-0.5">
-            Compare daily cash collections against uploaded bank deposit slips via AI OCR
+            Validate daily cash collections per outlet against bank deposit slips, borrow deductions, and live variance
           </p>
         </div>
-        <div className="flex items-center gap-2 bg-white px-3.5 py-2 rounded-xl border border-gray-200">
-          <Calendar className="w-4 h-4 text-gray-500" />
-          <label htmlFor="deposit-date" className="text-xs font-semibold text-gray-500">
-            Deposit Date
-          </label>
-          <input
-            id="deposit-date"
-            type="date"
-            value={targetDate}
-            onChange={(e) => setTargetDate(e.target.value)}
-            className="text-xs font-bold text-[#1A1A1A] outline-none bg-transparent"
-          />
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative">
+            <select
+              value={outletFilter}
+              onChange={(e) => setOutletFilter(e.target.value as OutletSlug | 'all')}
+              aria-label="Filter Cash Deposit Validation by outlet"
+              className="pl-3.5 pr-8 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold text-[#1A1A1A] appearance-none cursor-pointer outline-none"
+            >
+              <option value="all">All Outlets</option>
+              {outlets.map((o) => (
+                <option key={o.id} value={o.slug}>
+                  {o.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-gray-500 absolute right-2.5 top-2.5 pointer-events-none" />
+          </div>
+
+          <div className="flex items-center gap-2 bg-white px-3.5 py-2 rounded-xl border border-gray-200">
+            <Calendar className="w-4 h-4 text-gray-500" />
+            <label htmlFor="deposit-date" className="text-xs font-semibold text-gray-500">
+              Date
+            </label>
+            <input
+              id="deposit-date"
+              type="date"
+              value={targetDate}
+              onChange={(e) => setTargetDate(e.target.value)}
+              className="text-xs font-bold text-[#1A1A1A] outline-none bg-transparent"
+            />
+          </div>
         </div>
       </div>
 
+      {/* KPI Strip with Fixed Total & Borrow Deduction */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="rounded-2xl p-5 bg-[#FFE27A] border border-[#1A1A1A]/10 flex flex-col justify-between">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A]/65">
+            Fixed Cash Total ({selectedOutletName})
+          </div>
+          <div className="mt-2 flex flex-wrap items-baseline gap-2">
+            <span className="text-2xl font-extrabold text-[#1A1A1A] tabular-nums">
+              {formatPhp(fixedTotal)}
+            </span>
+            {activeBorrowedTotal > 0 && (
+              <span className="text-xs font-bold text-red-700 tabular-nums">
+                (-{formatPhp(activeBorrowedTotal)} borrowed)
+              </span>
+            )}
+          </div>
+          <div className="text-[11px] text-[#1A1A1A]/75 mt-1 tabular-nums">
+            Gross sales: {formatPhp(originalSalesTotal)} · {outletScopedEntries.length} cash collections
+          </div>
+        </div>
+
         <StatTile
-          label={`System cash total (${targetDate})`}
-          value={`₱${systemCashTotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}`}
-          sub={`${dayCashEntries.length} cash collections`}
-          isHighlight={true}
-        />
-        <StatTile
-          label="Extracted slip amount"
-          value={
-            latestAudit
-              ? `₱${latestAudit.extractedTotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}`
-              : '—'
+          label="Reconciled Slip Amount"
+          value={hasValidInput && parsedReconciledInput !== null ? formatPhp(parsedReconciledInput) : '—'}
+          sub={
+            extractedTotalFromAi > 0
+              ? `AI OCR extracted ${formatPhp(extractedTotalFromAi)} (editable)`
+              : 'Upload slip or enter cash count'
           }
-          sub={latestAudit ? latestAudit.extractedJson?.bankName || 'Deposit slip' : 'Upload slip to extract'}
         />
-        <StatTile
-          label="Validation status"
-          value={
-            latestAudit
-              ? latestAudit.matchStatus === 'matched'
-                ? 'Matched'
-                : `Conflict (${latestAudit.discrepancyAmount >= 0 ? '+' : ''}₱${latestAudit.discrepancyAmount.toFixed(2)})`
-              : 'Pending check'
-          }
-          sub={latestAudit ? 'Saved to audit log' : 'Awaiting upload'}
-        />
+
+        <div
+          className={`rounded-2xl p-5 border flex flex-col justify-between ${
+            liveStatus === 'balanced'
+              ? 'bg-[#FFE27A]/40 border-[#1A1A1A]/15'
+              : liveStatus === 'surplus' || liveStatus === 'deficit'
+              ? 'bg-red-50 border-red-200'
+              : 'bg-white border-gray-200/90'
+          }`}
+        >
+          <div className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
+            Comparison Status
+          </div>
+          <div
+            className={`mt-2 text-2xl font-extrabold tabular-nums ${
+              liveStatus === 'balanced'
+                ? 'text-[#1A1A1A]'
+                : liveStatus === 'deficit'
+                ? 'text-red-700'
+                : liveStatus === 'surplus'
+                ? 'text-amber-800'
+                : 'text-gray-400'
+            }`}
+          >
+            {liveComparisonLabel}
+          </div>
+          <div className="text-[11px] text-gray-600 mt-1">
+            {liveStatus === 'balanced'
+              ? 'Reconciled input matches net fixed cash total'
+              : liveStatus === 'surplus'
+              ? 'Slip exceeds net fixed cash total'
+              : liveStatus === 'deficit'
+              ? 'Slip is short of net fixed cash total'
+              : 'Compare input against net cash total'}
+          </div>
+        </div>
       </div>
 
+      {/* Per-Outlet Daily Cash Selector Cards */}
+      <div className="bg-white rounded-2xl p-4 border border-gray-200/90 space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-extrabold uppercase tracking-wider text-gray-500">
+            Per-Outlet Cash Breakdown ({targetDate})
+          </span>
+          {outletFilter !== 'all' && (
+            <button
+              type="button"
+              onClick={() => setOutletFilter('all')}
+              className="text-xs font-bold text-[#1A1A1A] underline cursor-pointer"
+            >
+              Show All Outlets
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          {perOutletSummary.map((item) => {
+            const isActive = outletFilter === item.outlet.slug;
+            return (
+              <button
+                key={item.outlet.id}
+                type="button"
+                onClick={() =>
+                  setOutletFilter(isActive ? 'all' : item.outlet.slug)
+                }
+                className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                  isActive
+                    ? 'bg-[#FFE27A] border-[#1A1A1A] shadow-2xs'
+                    : 'bg-[#F7F7F7]/70 border-gray-200/80 hover:border-gray-300'
+                }`}
+              >
+                <div className="text-[11px] font-bold text-[#1A1A1A] truncate">
+                  {item.outlet.name}
+                </div>
+                <div className="text-sm font-extrabold text-[#1A1A1A] tabular-nums mt-0.5">
+                  {formatPhp(item.netFixed)}
+                </div>
+                <div className="text-[10px] text-gray-600 tabular-nums mt-0.5">
+                  {item.count} tx
+                  {item.borrowed > 0 ? (
+                    <span className="text-red-700 font-bold">
+                      {' '}
+                      (-{formatPhp(item.borrowed)})
+                    </span>
+                  ) : null}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Split Workspace: Slip Upload & Live Edit vs Cash Transactions Table */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left: Upload & AI JSON Output */}
+        {/* Left Column */}
         <div className="lg:col-span-5 bg-white rounded-2xl p-6 border border-gray-200/90 space-y-4">
-          <div className="text-sm font-bold text-[#1A1A1A]">Upload bank deposit slip</div>
+          <div className="text-sm font-bold text-[#1A1A1A]">
+            Upload &amp; Reconcile Deposit Slip
+          </div>
 
           <label className="block border-2 border-dashed border-gray-300 hover:border-[#1A1A1A] rounded-2xl p-5 text-center cursor-pointer transition-colors bg-[#F7F7F7]/60">
             <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
@@ -284,11 +605,51 @@ export const DepositValidationView: React.FC<{
             ) : (
               <div className="space-y-1.5 py-4">
                 <Upload className="w-7 h-7 mx-auto text-gray-400" />
-                <div className="text-xs font-bold text-[#1A1A1A]">Choose deposit slip photo</div>
+                <div className="text-xs font-bold text-[#1A1A1A]">
+                  Choose bank deposit slip photo
+                </div>
                 <div className="text-[11px] text-gray-500">PNG or JPG image</div>
               </div>
             )}
           </label>
+
+          {/* Editable Reconciled Amount Input */}
+          <div className="p-4 rounded-xl bg-[#F7F7F7] border border-gray-200/80 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="reconciled-input" className="font-bold text-[#1A1A1A]">
+                Reconciled Slip Amount (₱)
+              </label>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tabular-nums ${
+                  liveStatus === 'balanced'
+                    ? 'bg-[#FFE27A] text-[#1A1A1A]'
+                    : liveStatus === 'surplus' || liveStatus === 'deficit'
+                    ? 'bg-[#FF5252] text-[#1A1A1A]'
+                    : 'bg-gray-200 text-gray-600'
+                }`}
+              >
+                {liveComparisonLabel}
+              </span>
+            </div>
+            <input
+              id="reconciled-input"
+              type="number"
+              min="0"
+              step="0.01"
+              value={reconciledInput}
+              onChange={(e) => setReconciledInput(e.target.value)}
+              placeholder="Auto-filled by AI OCR or enter amount..."
+              className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 bg-white text-sm font-extrabold text-[#1A1A1A] tabular-nums outline-none focus:border-[#1A1A1A]"
+            />
+            <div className="text-[11px] text-gray-500 flex items-center justify-between">
+              <span>Net Fixed Target: {formatPhp(fixedTotal)}</span>
+              {activeBorrowedTotal > 0 && (
+                <span className="text-red-700 font-semibold">
+                  (-{formatPhp(activeBorrowedTotal)} borrowed)
+                </span>
+              )}
+            </div>
+          </div>
 
           {errorMsg && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
@@ -296,46 +657,90 @@ export const DepositValidationView: React.FC<{
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleValidateDeposit}
-            disabled={isAnalyzing || !slipBase64}
-            className="w-full py-2.5 px-4 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 min-h-[42px]"
-          >
-            {isAnalyzing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-            {isAnalyzing ? 'Analyzing slip with AI...' : 'Validate Deposit Slip'}
-          </button>
+          {savedMsg && (
+            <div className="p-3 rounded-xl bg-[#FFE27A]/60 border border-[#1A1A1A]/15 text-[#1A1A1A] text-xs font-semibold">
+              {savedMsg}
+            </div>
+          )}
 
-          {latestAudit && (
+          <div className="flex flex-col sm:flex-row gap-2">
+            <button
+              type="button"
+              onClick={handleValidateDeposit}
+              disabled={isAnalyzing || !slipBase64}
+              className="flex-1 py-2.5 px-4 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 min-h-[42px]"
+            >
+              {isAnalyzing ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              {isAnalyzing ? 'Analyzing slip...' : 'Extract & Validate Slip'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSaveManualAdjustment}
+              disabled={!hasValidInput}
+              className="py-2.5 px-4 rounded-xl bg-white border border-gray-300 hover:bg-gray-50 text-[#1A1A1A] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 min-h-[42px]"
+              title="Save current reconciled amount to Admin deposit slip audit log"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Save Check
+            </button>
+          </div>
+
+          {extractedJson && (
             <div className="space-y-2 pt-2 border-t border-gray-100">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#1A1A1A]">Extracted JSON Summary</span>
+                <span className="text-xs font-bold text-[#1A1A1A]">
+                  Extracted OCR Details
+                </span>
                 <span
                   className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase ${
-                    latestAudit.matchStatus === 'matched'
+                    liveStatus === 'balanced'
                       ? 'bg-[#FFE27A] text-[#1A1A1A]'
                       : 'bg-[#FF5252] text-[#1A1A1A]'
                   }`}
                 >
-                  {latestAudit.matchStatus}
+                  {liveComparisonLabel}
                 </span>
               </div>
-              <pre className="p-3 rounded-xl bg-[#1A1A1A] text-[#FFE27A] text-[11px] font-mono overflow-x-auto max-h-56">
-                {JSON.stringify(latestAudit.extractedJson, null, 2)}
+              <pre className="p-3 rounded-xl bg-[#1A1A1A] text-[#FFE27A] text-[11px] font-mono overflow-x-auto max-h-52">
+                {JSON.stringify(extractedJson, null, 2)}
               </pre>
             </div>
           )}
         </div>
 
-        {/* Right: System Cash Transactions on Selected Date */}
+        {/* Right Column: Cash Transactions Table + Multi-Attribute Search */}
         <div className="lg:col-span-7 bg-white rounded-2xl border border-gray-200/90 overflow-hidden flex flex-col">
-          <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
-            <div className="text-sm font-bold text-[#1A1A1A]">
-              Cash transactions on {targetDate}
+          <div className="px-6 py-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-bold text-[#1A1A1A]">
+                Cash collections · {selectedOutletName} ({targetDate})
+              </div>
+              <div className="text-[11px] text-gray-500 tabular-nums">
+                Fixed Net: {formatPhp(fixedTotal)}
+                {activeBorrowedTotal > 0 ? (
+                  <span className="text-red-700 font-bold">
+                    {' '}
+                    (-{formatPhp(activeBorrowedTotal)} borrowed)
+                  </span>
+                ) : null}
+              </div>
             </div>
-            <span className="text-xs font-bold text-gray-500 tabular-nums">
-              Total: ₱{systemCashTotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
-            </span>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-2.5 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search ID, customer, outlet, amount, status..."
+                className="pl-8 pr-3 py-1.5 rounded-xl border border-gray-200 text-xs text-[#1A1A1A] outline-none focus:border-[#1A1A1A] w-full sm:w-60"
+              />
+            </div>
           </div>
 
           <div className="overflow-x-auto flex-1">
@@ -345,32 +750,38 @@ export const DepositValidationView: React.FC<{
                   <th className="py-3 px-5">ID</th>
                   <th className="py-3 px-3">Outlet / Customer</th>
                   <th className="py-3 px-3">Received By</th>
+                  <th className="py-3 px-3 text-center">Status</th>
                   <th className="py-3 px-3 text-right">Cash Amount</th>
                   <th className="py-3 px-5 text-right">View</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 text-xs">
-                {dayCashEntries.length === 0 ? (
+                {filteredEntries.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="py-10 text-center text-gray-400">
-                      No cash collections recorded on {targetDate}.
+                    <td colSpan={6} className="py-10 text-center text-gray-400">
+                      No cash collections match the selected outlet, date, and search filters.
                     </td>
                   </tr>
                 ) : (
-                  dayCashEntries.map((entry, idx) => (
+                  filteredEntries.map((entry, idx) => (
                     <tr key={`${entry.transactionID}-${idx}`} className="hover:bg-gray-50/70">
                       <td className="py-3 px-5 font-mono text-gray-500 whitespace-nowrap">
                         {entry.transactionID}
                       </td>
                       <td className="py-3 px-3">
                         <div className="font-bold text-[#1A1A1A]">{entry.customerName}</div>
-                        <div className="text-[11px] text-gray-500">
-                          {entry.outletName} · {entry.phaseLabel}
+                        <div className="text-[11px] text-gray-500 truncate max-w-[200px]">
+                          {entry.outletName} · {entry.outletService}
                         </div>
                       </td>
-                      <td className="py-3 px-3 text-gray-700">{entry.cashReceivedBy}</td>
-                      <td className="py-3 px-3 text-right font-bold text-[#1A1A1A] tabular-nums">
-                        ₱{entry.amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                      <td className="py-3 px-3 text-gray-700 whitespace-nowrap">
+                        {entry.cashReceivedBy}
+                      </td>
+                      <td className="py-3 px-3 text-center">
+                        <StatusChip status={entry.tx.transactionStatus} size="sm" />
+                      </td>
+                      <td className="py-3 px-3 text-right font-bold text-[#1A1A1A] tabular-nums whitespace-nowrap">
+                        {formatPhp(entry.amount)}
                       </td>
                       <td className="py-3 px-5 text-right">
                         <button
@@ -389,31 +800,36 @@ export const DepositValidationView: React.FC<{
             </table>
           </div>
 
-          {auditLogs.length > 0 && (
+          {(depositSlips.length > 0 || auditLogs.length > 0) && (
             <div className="p-4 border-t border-gray-100 bg-[#F7F7F7]/60 space-y-2">
               <div className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
-                Recent deposit validations
+                Recent Persisted Deposit Validations
               </div>
-              {auditLogs.slice(0, 3).map((log) => (
+              {depositSlips.slice(0, 4).map((slip) => (
                 <div
-                  key={log.auditID}
-                  className="flex items-center justify-between text-xs bg-white px-3 py-2 rounded-xl border border-gray-200/80"
+                  key={slip.slipID}
+                  className="flex items-center justify-between text-xs bg-white px-3 py-2 rounded-xl border border-gray-200/80 gap-2"
                 >
-                  <div>
-                    <span className="font-bold text-[#1A1A1A]">{log.targetDate}</span>{' '}
-                    <span className="text-gray-500">
-                      · System ₱{log.systemTotal.toLocaleString()} vs Slip ₱
-                      {log.extractedTotal.toLocaleString()}
+                  <div className="min-w-0 truncate">
+                    <span className="font-bold text-[#1A1A1A]">
+                      {slip.targetDate} · {slip.outletName}
+                    </span>{' '}
+                    <span className="text-gray-500 tabular-nums">
+                      · Fixed {formatPhp(slip.fixedTotal)} vs Slip {formatPhp(slip.reconciledInputTotal)}
                     </span>
                   </div>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                      log.matchStatus === 'matched'
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 ${
+                      slip.status === 'balanced'
                         ? 'bg-[#FFE27A] text-[#1A1A1A]'
                         : 'bg-[#FF5252] text-[#1A1A1A]'
                     }`}
                   >
-                    {log.matchStatus}
+                    {slip.status === 'balanced'
+                      ? 'balanced'
+                      : slip.discrepancy > 0
+                      ? `+ ${formatPhp(slip.discrepancy)}`
+                      : `- ${formatPhp(slip.discrepancy)}`}
                   </span>
                 </div>
               ))}
@@ -440,7 +856,7 @@ export const FinancialAnalysisView: React.FC<{
   const now = Date.now();
   const scopedTxs = useMemo(() => {
     return transactions.filter((t) => {
-      if (t.transactionStatus === 'void') return false;
+      if (t.transactionStatus === 'void' || t.isBorrowEntry) return false;
       const diffHours = (now - new Date(t.transactionDateTime).getTime()) / 3_600_000;
       if (period === 'day') return diffHours <= 24;
       if (period === 'week') return diffHours <= 24 * 7;
@@ -625,7 +1041,11 @@ export const FinancialAnalysisView: React.FC<{
             disabled={loadingAi}
             className="px-4 py-2 rounded-xl bg-[#1A1A1A] hover:bg-black text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 self-start sm:self-auto"
           >
-            {loadingAi ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+            {loadingAi ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
             {aiSummary ? 'Refresh AI Summary' : 'Generate AI Summary'}
           </button>
         </div>
@@ -709,7 +1129,10 @@ export const FinancialAnalysisView: React.FC<{
           </div>
           <div className="flex items-center justify-between gap-2 pt-2">
             {outletRows.map((bar) => (
-              <div key={bar.slug} className="flex-1 text-center text-[10px] font-semibold text-gray-500 truncate">
+              <div
+                key={bar.slug}
+                className="flex-1 text-center text-[10px] font-semibold text-gray-500 truncate"
+              >
                 {bar.shortName}
               </div>
             ))}
@@ -766,7 +1189,9 @@ export const ForecastingView: React.FC<{
 
   const outletMetrics = useMemo(() => {
     return store.getOutlets().map((o) => {
-      const txs = transactions.filter((t) => t.outletSlug === o.slug && t.transactionStatus !== 'void');
+      const txs = transactions.filter(
+        (t) => t.outletSlug === o.slug && t.transactionStatus !== 'void' && !t.isBorrowEntry
+      );
       const paid = round2(
         txs.filter((t) => t.transactionStatus === 'paid').reduce((a, t) => a + t.totalAmount, 0)
       );
@@ -808,7 +1233,7 @@ export const ForecastingView: React.FC<{
       onForecastUpdated(data);
       store.addAiAuditLog({
         auditType: 'forecast_plan',
-        targetDate: getTodayDateKey(),
+        targetDate: getManilaTodayDateString(),
         systemTotal: totalRevenue,
         extractedTotal: totalRevenue,
         discrepancyAmount: 0,
@@ -879,7 +1304,11 @@ export const ForecastingView: React.FC<{
           disabled={isLoading}
           className="px-5 py-2.5 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] font-bold text-xs inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 min-h-[42px]"
         >
-          {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <TrendingUp className="w-4 h-4" />}
+          {isLoading ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <TrendingUp className="w-4 h-4" />
+          )}
           {isLoading ? 'Forecasting all outlets...' : 'Generate Per-Outlet Action Plans'}
         </button>
       </form>
@@ -954,7 +1383,9 @@ export const DecisionAdvisorView: React.FC<{
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const financialSnapshot = useMemo(() => {
-    const active = transactions.filter((t) => t.transactionStatus !== 'void');
+    const active = transactions.filter(
+      (t) => t.transactionStatus !== 'void' && !t.isBorrowEntry
+    );
     const paidTotal = round2(
       active.filter((t) => t.transactionStatus === 'paid').reduce((a, t) => a + t.totalAmount, 0)
     );
@@ -1104,331 +1535,6 @@ export const DecisionAdvisorView: React.FC<{
             Ask
           </button>
         </form>
-      </div>
-    </div>
-  );
-};
-
-// =========================================================================
-// 5. FINANCIAL RECONCILIATION (Matches financial_recon_format.png layout)
-// =========================================================================
-export const FinancialReconciliationView: React.FC<{
-  user: User;
-  transactions: MasterTransaction[];
-  onInspectTx: (tx: MasterTransaction) => void;
-}> = ({ user, transactions, onInspectTx }) => {
-  const outlets: Outlet[] = store.getOutlets();
-  const today = getTodayDateKey();
-  const defaultStart = useMemo(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 7);
-    return getLocalDateKey(d.toISOString());
-  }, []);
-
-  // Per-outlet start/end date filters
-  const [dateRanges, setDateRanges] = useState<Record<string, { start: string; end: string }>>(() => {
-    const initial: Record<string, { start: string; end: string }> = {};
-    store.getOutlets().forEach((o) => {
-      initial[o.id] = { start: defaultStart, end: today };
-    });
-    return initial;
-  });
-
-  const [uploadingOutletId, setUploadingOutletId] = useState<string | null>(null);
-  const [outletErrors, setOutletErrors] = useState<Record<string, string>>({});
-  const [batches, setBatches] = useState<ReconciliationBatch[]>(() => store.getReconciliationBatches());
-
-  const handleRangeChange = (outletId: string, field: 'start' | 'end', value: string) => {
-    setDateRanges((prev) => ({
-      ...prev,
-      [outletId]: {
-        start: prev[outletId]?.start || defaultStart,
-        end: prev[outletId]?.end || today,
-        [field]: value,
-      },
-    }));
-  };
-
-  const handleUploadStatement = async (
-    outlet: Outlet,
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    const range = dateRanges[outlet.id] || { start: defaultStart, end: today };
-    const outletTxs = transactions.filter((t) => {
-      if (t.outletSlug !== outlet.slug) return false;
-      const dKey = getLocalDateKey(t.transactionDateTime);
-      return dKey >= range.start && dKey <= range.end;
-    });
-
-    setUploadingOutletId(outlet.id);
-    setOutletErrors((prev) => {
-      const next = { ...prev };
-      delete next[outlet.id];
-      return next;
-    });
-
-    try {
-      const parsedFile = await fileToBase64(file);
-      const resp = await fetch('/api/ai/reconcile', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          outletName: outlet.name,
-          startDate: range.start,
-          endDate: range.end,
-          imageBase64: parsedFile.base64,
-          mimeType: parsedFile.mimeType,
-          outletTransactions: outletTxs,
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || 'Bank statement reconciliation failed.');
-      }
-
-      store.addReconciliationBatch({
-        outletId: outlet.id,
-        outletName: outlet.name,
-        startDate: range.start,
-        endDate: range.end,
-        statementFilename: file.name,
-        extractedEntriesJson: Array.isArray(data.extractedEntries) ? data.extractedEntries : [],
-        comparisonResultsJson: Array.isArray(data.comparisons) ? data.comparisons : [],
-        overallStatus: data.overallStatus === 'matched' ? 'matched' : 'conflict',
-        summaryNote: data.summaryNote,
-        statementTotal: Number(data.statementTotal ?? 0),
-        systemTotal: Number(data.systemTotal ?? 0),
-        createdBy: user.name,
-      });
-      setBatches(store.getReconciliationBatches());
-    } catch (err) {
-      setOutletErrors((prev) => ({
-        ...prev,
-        [outlet.id]: err instanceof Error ? err.message : 'Unable to reconcile statement.',
-      }));
-    } finally {
-      setUploadingOutletId(null);
-    }
-  };
-
-  return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
-          Financial Reconciliation
-        </h1>
-        <p className="text-xs text-gray-500 mt-0.5">
-          Select a date range and upload each outlet&apos;s bank statement image for AI comparison
-        </p>
-      </div>
-
-      <div className="space-y-6">
-        {outlets.map((outlet) => {
-          const range = dateRanges[outlet.id] || { start: defaultStart, end: today };
-          const scopedTxs = transactions.filter((t) => {
-            if (t.outletSlug !== outlet.slug) return false;
-            const dKey = getLocalDateKey(t.transactionDateTime);
-            return dKey >= range.start && dKey <= range.end;
-          });
-          const latestBatch = batches.find((b) => b.outletId === outlet.id);
-          const isUploading = uploadingOutletId === outlet.id;
-          const errText = outletErrors[outlet.id];
-
-          return (
-            <div
-              key={outlet.id}
-              className="bg-white rounded-2xl border border-gray-200/90 overflow-hidden"
-            >
-              {/* Row 1: Date + Pick Date range inputs (matches financial_recon_format.png) */}
-              <div className="px-6 py-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <span className="text-xs font-bold text-[#1A1A1A]">Date</span>
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-gray-300 bg-white text-xs">
-                    <span className="text-[11px] font-semibold text-gray-400">From</span>
-                    <input
-                      type="date"
-                      value={range.start}
-                      onChange={(e) => handleRangeChange(outlet.id, 'start', e.target.value)}
-                      aria-label={`${outlet.name} start date`}
-                      className="text-xs font-semibold text-[#1A1A1A] outline-none bg-transparent"
-                    />
-                    <span className="text-gray-300">–</span>
-                    <span className="text-[11px] font-semibold text-gray-400">To</span>
-                    <input
-                      type="date"
-                      value={range.end}
-                      onChange={(e) => handleRangeChange(outlet.id, 'end', e.target.value)}
-                      aria-label={`${outlet.name} end date`}
-                      className="text-xs font-semibold text-[#1A1A1A] outline-none bg-transparent"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Row 2: [Outlet Name] + Upload button */}
-              <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <h2 className="text-sm font-extrabold text-[#1A1A1A]">{outlet.name}</h2>
-                  {latestBatch && (
-                    <span
-                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase ${
-                        latestBatch.overallStatus === 'matched'
-                          ? 'bg-[#FFE27A] text-[#1A1A1A]'
-                          : 'bg-[#FF5252] text-[#1A1A1A]'
-                      }`}
-                    >
-                      {latestBatch.overallStatus === 'matched' ? (
-                        <CheckCircle2 className="w-3 h-3" />
-                      ) : (
-                        <AlertTriangle className="w-3 h-3" />
-                      )}
-                      {latestBatch.overallStatus}
-                    </span>
-                  )}
-                </div>
-
-                <label
-                  className={`px-4 py-2 rounded-xl bg-gray-200/80 hover:bg-gray-300/80 text-[#1A1A1A] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
-                    isUploading ? 'opacity-60 pointer-events-none' : ''
-                  }`}
-                >
-                  {isUploading ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Upload className="w-3.5 h-3.5" />
-                  )}
-                  {isUploading ? 'Analyzing...' : 'Upload'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => handleUploadStatement(outlet, e)}
-                    className="hidden"
-                    disabled={isUploading}
-                  />
-                </label>
-              </div>
-
-              {errText && (
-                <div className="mx-6 mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
-                  {errText}
-                </div>
-              )}
-
-              {/* Transactions Table matching ID | CUSTOMER | SERVICE | AMOUNT | STATUS | TIME */}
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-gray-100 text-[10px] font-bold uppercase tracking-wider text-gray-400">
-                      <th className="py-3 px-6">ID</th>
-                      <th className="py-3 px-4">CUSTOMER</th>
-                      <th className="py-3 px-4">SERVICE</th>
-                      <th className="py-3 px-4 text-right">AMOUNT</th>
-                      <th className="py-3 px-4 text-center">STATUS</th>
-                      <th className="py-3 px-6 text-right">TIME</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100 text-xs">
-                    {scopedTxs.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="py-7 text-center text-gray-400">
-                          No transactions recorded for {outlet.name} in {range.start} to {range.end}.
-                        </td>
-                      </tr>
-                    ) : (
-                      scopedTxs.map((tx) => (
-                        <tr
-                          key={tx.transactionID}
-                          onClick={() => onInspectTx(tx)}
-                          className="hover:bg-gray-50/70 transition-colors cursor-pointer"
-                        >
-                          <td className="py-3 px-6 font-mono text-gray-500 whitespace-nowrap">
-                            {tx.transactionID}
-                          </td>
-                          <td className="py-3 px-4 font-bold text-[#1A1A1A] max-w-[210px] truncate">
-                            {tx.customerName}
-                          </td>
-                          <td className="py-3 px-4 text-gray-600 max-w-xs truncate">
-                            {tx.outletService}
-                          </td>
-                          <td className="py-3 px-4 text-right font-bold text-[#1A1A1A] tabular-nums whitespace-nowrap">
-                            ₱{tx.totalAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
-                          </td>
-                          <td className="py-3 px-4 text-center">
-                            <StatusChip status={tx.transactionStatus} size="sm" />
-                          </td>
-                          <td className="py-3 px-6 text-right text-gray-500 whitespace-nowrap tabular-nums">
-                            {new Date(tx.transactionDateTime).toLocaleTimeString([], {
-                              hour: 'numeric',
-                              minute: '2-digit',
-                            })}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* AI Bank Statement Reconciliation Audit Panel */}
-              {latestBatch && (
-                <div className="p-5 border-t border-gray-100 bg-[#F7F7F7]/80 space-y-3 text-xs">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div>
-                      <span className="font-bold text-[#1A1A1A]">
-                        AI Audit ({latestBatch.statementFilename})
-                      </span>
-                      <span className="text-gray-500 ml-2">
-                        {latestBatch.startDate} to {latestBatch.endDate}
-                      </span>
-                    </div>
-                    <div className="font-mono font-bold text-[#1A1A1A] tabular-nums">
-                      System: ₱{(latestBatch.systemTotal || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })} ·
-                      Bank Statement: ₱{(latestBatch.statementTotal || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
-                    </div>
-                  </div>
-                  {latestBatch.summaryNote && (
-                    <p className="text-gray-700">{latestBatch.summaryNote}</p>
-                  )}
-                  {latestBatch.comparisonResultsJson.length > 0 && (
-                    <div className="divide-y divide-gray-200/70 bg-white rounded-xl border border-gray-200/80 overflow-hidden">
-                      {latestBatch.comparisonResultsJson.map((comp, idx) => (
-                        <div
-                          key={`${comp.referenceId}-${idx}`}
-                          className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <span className="font-mono font-bold text-[#1A1A1A]">{comp.referenceId}</span>{' '}
-                            <span className="text-gray-600">— {comp.description}</span>
-                            <div className="text-[11px] text-gray-500">{comp.reason}</div>
-                          </div>
-                          <div className="flex items-center gap-3 shrink-0">
-                            <span className="font-mono tabular-nums text-[11px] text-gray-700">
-                              Sys: {comp.systemAmount !== null ? `₱${comp.systemAmount.toFixed(2)}` : '—'} / Bank:{' '}
-                              {comp.statementAmount !== null ? `₱${comp.statementAmount.toFixed(2)}` : '—'}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                comp.status === 'matched'
-                                  ? 'bg-[#FFE27A] text-[#1A1A1A]'
-                                  : 'bg-[#FF5252] text-[#1A1A1A]'
-                              }`}
-                            >
-                              {comp.status}
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
       </div>
     </div>
   );

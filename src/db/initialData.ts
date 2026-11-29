@@ -1,5 +1,5 @@
 /**
- * Initial Seed Data for Cafe Lupe Centralized Sales & Transaction Gateway (Revision 001)
+ * Initial Seed Data for Cafe Lupe Centralized Sales & Transaction Gateway (Revision 004)
  */
 
 import {
@@ -25,21 +25,46 @@ import {
 } from '../types';
 
 /**
- * Retained Login Credentials Only (Rev 001):
- * - Front-Desk (Admin) -> handles all 9 merged outlets
- * - Accountant
- * - Gym
- * - F&B POS
+ * Revision 004 Login Credentials:
+ * - Admin (Cafe Lupe Super-Role): admin@cafelupe.com
+ * - Front-Desk (Non-Admin Merged Outlets w/ Gym): frontdesk@cafelupe.com
+ * - Reservations (Calendar + Conditional Tx): reservations@cafelupe.com
+ * - Parking Lot (Standalone): parking@cafelupe.com
+ * - F&B POS (Standalone): fnb@cafelupe.com
+ * - Accountant: accountant@cafelupe.com
+ * - Pending Approval Trainee: trainee@cafelupe.com
  */
 export const INITIAL_USERS: User[] = [
   {
-    id: 'usr-admin-1',
-    name: 'Front-Desk (Admin)',
+    id: 'usr-superadmin-1',
+    name: 'Cafe Lupe Admin',
     email: 'admin@cafelupe.com',
     password: 'password123',
     role: 'admin',
     outletId: null,
-    outletName: 'Front-Desk (All Outlets)',
+    outletName: 'Cafe Lupe Super-Admin (All Outlets)',
+    approvalStatus: 'approved',
+    createdAt: '2026-11-01T08:00:00Z',
+  },
+  {
+    id: 'usr-frontdesk-1',
+    name: 'Anna Santos (Front-Desk)',
+    email: 'frontdesk@cafelupe.com',
+    password: 'password123',
+    role: 'frontdesk',
+    outletId: null,
+    outletName: 'Front-Desk (Merged Outlets)',
+    approvalStatus: 'approved',
+    createdAt: '2026-11-01T08:00:00Z',
+  },
+  {
+    id: 'usr-reservations-1',
+    name: 'Bea Mendoza (Reservations)',
+    email: 'reservations@cafelupe.com',
+    password: 'password123',
+    role: 'reservations',
+    outletId: null,
+    outletName: 'Reservations Desk',
     approvalStatus: 'approved',
     createdAt: '2026-11-01T08:00:00Z',
   },
@@ -55,13 +80,13 @@ export const INITIAL_USERS: User[] = [
     createdAt: '2026-11-01T08:00:00Z',
   },
   {
-    id: 'usr-gym-1',
-    name: 'Coach Manny (Gym & Combat)',
-    email: 'gym@cafelupe.com',
+    id: 'usr-parking-1',
+    name: 'Kuya Ben (Parking Lot)',
+    email: 'parking@cafelupe.com',
     password: 'password123',
     role: 'staff',
-    outletId: 'out-gym',
-    outletName: 'Gym & Combat Training',
+    outletId: 'out-parking',
+    outletName: 'Parking Lot',
     approvalStatus: 'approved',
     createdAt: '2026-11-02T09:00:00Z',
   },
@@ -81,9 +106,9 @@ export const INITIAL_USERS: User[] = [
     name: 'Gelo Valencia (Trainee)',
     email: 'trainee@cafelupe.com',
     password: 'password123',
-    role: 'staff',
-    outletId: 'out-gym',
-    outletName: 'Gym & Combat Training',
+    role: 'frontdesk',
+    outletId: null,
+    outletName: 'Front-Desk (Merged Outlets)',
     approvalStatus: 'pending',
     createdAt: '2026-11-12T07:15:00Z',
   },
@@ -166,57 +191,38 @@ export const INITIAL_OUTLETS: Outlet[] = [
     id: 'out-events',
     slug: 'events',
     name: 'Events & Location Rentals',
-    description: 'Venue spaces for corporate events, parties, concerts, and TV/film production shoots.',
+    description: 'Venue contract reservations & F&B catering specs for functions, shoots, and celebrations.',
     isActive: true,
     category: 'entertainment',
   },
 ];
 
-// Kept for Admin dynamic services management compatibility (FR88)
 export const INITIAL_SERVICES: ServicePreset[] = [
   {
     id: 'srv-event-1',
     outletId: 'out-events',
-    name: 'Pre-Christmas / Year-End Party Hall',
-    defaultPrice: 25000,
-    presetFields: { eventType: 'Pre-Christmas Party', headcount: 60, spaceReserved: 'Grand Function Terrace' },
+    name: 'Pre-Christmas / Year-End Party Contract',
+    defaultPrice: 0,
+    presetFields: { venue: 'Dine-in Area', category: 'Private Party & Catering' },
     isActive: true,
   },
   {
     id: 'srv-event-2',
     outletId: 'out-events',
-    name: 'Corporate Seminar & Meeting Space',
-    defaultPrice: 18000,
-    presetFields: { eventType: 'Corporate Event', headcount: 40, spaceReserved: 'Air-conditioned Hall' },
-    isActive: true,
-  },
-  {
-    id: 'srv-event-3',
-    outletId: 'out-events',
-    name: 'Indie Film / Commercial Shoot Half-Day',
-    defaultPrice: 35000,
-    presetFields: { eventType: 'Commercial Shoot', headcount: 25, spaceReserved: 'Full Resort & Al Fresco Deck' },
-    isActive: true,
-  },
-  {
-    id: 'srv-event-4',
-    outletId: 'out-events',
-    name: 'Live Acoustic Concert Venue Package',
-    defaultPrice: 45000,
-    presetFields: { eventType: 'Concert', headcount: 120, spaceReserved: 'Amphitheater & Stage' },
+    name: 'Corporate Seminar & Function Contract',
+    defaultPrice: 0,
+    presetFields: { venue: 'Spin Room', category: 'Corporate Seminar' },
     isActive: true,
   },
 ];
 
-// Complete Cafe Lupe Menu & Drinks Catalog for F&B POS (Revision 001)
+// Complete Cafe Lupe Menu & Drinks Catalog for F&B POS
 export const INITIAL_POS_ITEMS: PosMenuItem[] = [
-  // ALL DAY BREAKFAST
   { id: 'menu-adb-1', name: 'Garlic Longganisa', price: 350, category: 'All Day Breakfast', section: 'Food' },
   { id: 'menu-adb-2', name: 'Garlic Bangus', price: 350, category: 'All Day Breakfast', section: 'Food' },
   { id: 'menu-adb-3', name: 'Glazed Tocino', price: 350, category: 'All Day Breakfast', section: 'Food' },
   { id: 'menu-adb-4', name: 'Corned Beef Delimondo', price: 350, category: 'All Day Breakfast', section: 'Food' },
 
-  // APPETIZER
   { id: 'menu-app-1', name: 'Nachos Muchos', price: 490, category: 'Appetizer', section: 'Food' },
   { id: 'menu-app-2', name: 'Buffalo Wings', price: 580, category: 'Appetizer', section: 'Food' },
   { id: 'menu-app-3', name: 'Taco Fries', price: 320, category: 'Appetizer', section: 'Food' },
@@ -224,11 +230,9 @@ export const INITIAL_POS_ITEMS: PosMenuItem[] = [
   { id: 'menu-app-5', name: 'Fish and Chips', price: 400, category: 'Appetizer', section: 'Food' },
   { id: 'menu-app-6', name: 'Potato Fries', price: 250, category: 'Appetizer', section: 'Food' },
 
-  // PASTA
   { id: 'menu-pas-1', name: 'Spaghetti Bolognese', price: 400, category: 'Pasta', section: 'Food' },
   { id: 'menu-pas-2', name: 'Spaghetti Carbonara', price: 400, category: 'Pasta', section: 'Food' },
 
-  // MAIN COURSE
   { id: 'menu-main-1', name: 'Beef Bulalo', price: 900, category: 'Main Course', section: 'Food' },
   { id: 'menu-main-2', name: 'Pork Kadios', price: 750, category: 'Main Course', section: 'Food' },
   { id: 'menu-main-3', name: 'Crispy Pata', price: 850, category: 'Main Course', section: 'Food' },
@@ -240,7 +244,6 @@ export const INITIAL_POS_ITEMS: PosMenuItem[] = [
   { id: 'menu-main-9', name: 'Garlic Rice', price: 45, category: 'Main Course', section: 'Food' },
   { id: 'menu-main-10', name: 'Plain Rice', price: 40, category: 'Main Course', section: 'Food' },
 
-  // MEXICAN
   {
     id: 'menu-mex-1',
     name: 'Quesadilla',
@@ -265,7 +268,6 @@ export const INITIAL_POS_ITEMS: PosMenuItem[] = [
     ],
   },
 
-  // PIZZA
   {
     id: 'menu-piz-1',
     name: 'Classic Pizza',
@@ -291,7 +293,6 @@ export const INITIAL_POS_ITEMS: PosMenuItem[] = [
     ],
   },
 
-  // BEERS
   { id: 'drk-beer-1', name: 'Lupe Lada', price: 180, category: 'Beers', section: 'Drinks' },
   { id: 'drk-beer-2', name: 'SM Light', price: 140, category: 'Beers', section: 'Drinks' },
   { id: 'drk-beer-3', name: 'SM Apple', price: 150, category: 'Beers', section: 'Drinks' },
@@ -300,7 +301,6 @@ export const INITIAL_POS_ITEMS: PosMenuItem[] = [
   { id: 'drk-beer-6', name: 'Engkanto Mango', price: 200, category: 'Beers', section: 'Drinks' },
   { id: 'drk-beer-7', name: 'Engkanto Honey', price: 180, category: 'Beers', section: 'Drinks' },
 
-  // COCKTAILS
   { id: 'drk-cock-1', name: 'Margarita', price: 300, category: 'Cocktails', section: 'Drinks' },
   { id: 'drk-cock-2', name: 'Pinacolada', price: 300, category: 'Cocktails', section: 'Drinks' },
   { id: 'drk-cock-3', name: 'Sangria', price: 300, category: 'Cocktails', section: 'Drinks' },
@@ -308,7 +308,6 @@ export const INITIAL_POS_ITEMS: PosMenuItem[] = [
   { id: 'drk-cock-5', name: 'Long Island', price: 300, category: 'Cocktails', section: 'Drinks' },
   { id: 'drk-cock-6', name: 'Mudslide', price: 300, category: 'Cocktails', section: 'Drinks' },
 
-  // COFFEE | CHOCOLATE | TEA
   {
     id: 'drk-caf-1',
     name: 'Kapeng Barako',
@@ -386,20 +385,12 @@ export const INITIAL_POS_ITEMS: PosMenuItem[] = [
       { label: 'Cold', price: 130 },
     ],
   },
-  {
-    id: 'drk-caf-8',
-    name: 'Spanish Latte (Cold)',
-    price: 220,
-    category: 'Coffee | Chocolate | Tea',
-    section: 'Drinks',
-  },
+  { id: 'drk-caf-8', name: 'Spanish Latte (Cold)', price: 220, category: 'Coffee | Chocolate | Tea', section: 'Drinks' },
 
-  // FRAPPES
   { id: 'drk-frp-1', name: 'Chocolate Frappe', price: 220, category: 'Frappes', section: 'Drinks' },
   { id: 'drk-frp-2', name: 'Mocha Frappe', price: 220, category: 'Frappes', section: 'Drinks' },
   { id: 'drk-frp-3', name: 'Caramel Frappe', price: 220, category: 'Frappes', section: 'Drinks' },
 
-  // SOFT DRINKS
   {
     id: 'drk-sod-1',
     name: 'Coke',
@@ -426,7 +417,6 @@ export const INITIAL_POS_ITEMS: PosMenuItem[] = [
   { id: 'drk-sod-4', name: 'Pineapple Juice (In can)', price: 100, category: 'Soft Drinks', section: 'Drinks' },
   { id: 'drk-sod-5', name: 'Bottled Water', price: 35, category: 'Soft Drinks', section: 'Drinks' },
 
-  // SHAKES | REFRESHERS
   { id: 'drk-shk-1', name: 'Ripe Mango', price: 180, category: 'Shakes | Refreshers', section: 'Drinks' },
   { id: 'drk-shk-2', name: 'Green Mango', price: 180, category: 'Shakes | Refreshers', section: 'Drinks' },
   { id: 'drk-shk-3', name: 'Pineapple', price: 180, category: 'Shakes | Refreshers', section: 'Drinks' },
@@ -445,7 +435,6 @@ export const INITIAL_POS_ITEMS: PosMenuItem[] = [
     ],
   },
 
-  // OTHERS
   {
     id: 'drk-oth-1',
     name: 'Captain Morgan',
@@ -502,8 +491,8 @@ export const INITIAL_TRANSACTIONS: MasterTransaction[] = [
     outletSlug: 'pickleball',
     outletService: '2 Players · 1 Hr + 2 Paddles & 1 Ball',
     customerName: 'Atty. Victor Cruz',
-    employeeHandler: 'Front-Desk (Admin)',
-    employeeId: 'usr-admin-1',
+    employeeHandler: 'Anna Santos (Front-Desk)',
+    employeeId: 'usr-frontdesk-1',
     cashReceivedBy: null,
     transactionAmount: 550,
     discountApplied: false,
@@ -533,9 +522,9 @@ export const INITIAL_TRANSACTIONS: MasterTransaction[] = [
     outletSlug: 'hostel',
     outletService: 'Suite Room - Overlooking (1 Night)',
     customerName: 'Samantha Lee',
-    employeeHandler: 'Front-Desk (Admin)',
-    employeeId: 'usr-admin-1',
-    cashReceivedBy: 'Anna Santos',
+    employeeHandler: 'Anna Santos (Front-Desk)',
+    employeeId: 'usr-frontdesk-1',
+    cashReceivedBy: 'Anna Santos (Front-Desk)',
     transactionAmount: 4480,
     discountApplied: false,
     discount: 0,
@@ -558,9 +547,9 @@ export const INITIAL_TRANSACTIONS: MasterTransaction[] = [
     outletSlug: 'gym',
     outletService: 'Monthly Package · 12 Sessions Muay Thai (1 Month)',
     customerName: 'Jericho Rosales',
-    employeeHandler: 'Coach Manny (Gym & Combat)',
-    employeeId: 'usr-gym-1',
-    cashReceivedBy: 'Coach Manny',
+    employeeHandler: 'Anna Santos (Front-Desk)',
+    employeeId: 'usr-frontdesk-1',
+    cashReceivedBy: 'Anna Santos (Front-Desk)',
     transactionAmount: 5000,
     discountApplied: false,
     discount: 0,
@@ -582,8 +571,8 @@ export const INITIAL_TRANSACTIONS: MasterTransaction[] = [
     outletSlug: 'ktv',
     outletService: 'Room 1 · KTV 1 & 2 Package (3 Hours)',
     customerName: 'Marissa Del Rosario',
-    employeeHandler: 'Front-Desk (Admin)',
-    employeeId: 'usr-admin-1',
+    employeeHandler: 'Anna Santos (Front-Desk)',
+    employeeId: 'usr-frontdesk-1',
     cashReceivedBy: null,
     transactionAmount: 8000,
     discountApplied: false,
@@ -614,7 +603,7 @@ export const INITIAL_TRANSACTIONS: MasterTransaction[] = [
     customerName: 'Table 4 (Walk-in)',
     employeeHandler: 'Chef Paolo (F&B POS)',
     employeeId: 'usr-fnb-1',
-    cashReceivedBy: 'Chef Paolo',
+    cashReceivedBy: 'Chef Paolo (F&B POS)',
     transactionAmount: 1710,
     discountApplied: false,
     discount: 0,
@@ -637,8 +626,8 @@ export const INITIAL_TRANSACTIONS: MasterTransaction[] = [
     outletSlug: 'pool',
     outletService: 'Hotel Guest Pool Access (Complimentary)',
     customerName: 'Samantha Lee (Hotel Guest)',
-    employeeHandler: 'Front-Desk (Admin)',
-    employeeId: 'usr-admin-1',
+    employeeHandler: 'Anna Santos (Front-Desk)',
+    employeeId: 'usr-frontdesk-1',
     cashReceivedBy: null,
     transactionAmount: 0,
     discountApplied: false,
@@ -662,22 +651,23 @@ export const INITIAL_TRANSACTIONS: MasterTransaction[] = [
     outletSlug: 'billiards',
     outletService: 'With Aircon (₱400/hr) · 1 Hour',
     customerName: 'Rafael Nadal',
-    employeeHandler: 'Front-Desk (Admin)',
-    employeeId: 'usr-admin-1',
-    cashReceivedBy: 'Front-Desk Staff',
+    employeeHandler: 'Anna Santos (Front-Desk)',
+    employeeId: 'usr-frontdesk-1',
+    cashReceivedBy: 'Anna Santos (Front-Desk)',
     transactionAmount: 400,
     discountApplied: false,
     discount: 0,
     totalAmount: 400,
-    amountPaid: 200,
-    balanceDue: 200,
-    transactionStatus: 'pending',
+    amountPaid: 400,
+    balanceDue: 0,
+    transactionStatus: 'paid',
     transactionDateTime: new Date(nowMs - 20 * 60_000).toISOString(),
-    paymentArrangement: 'Down Payment',
+    paymentArrangement: 'Full Payment',
     paymentChannel: 'Cash',
     initialPaymentMode: 'Cash',
     outletRefTable: 'billiards_transactions',
     outletRefId: 'bil-001',
+    paidAt: new Date(nowMs - 20 * 60_000).toISOString(),
     hourlyRate: 400,
     timerDurationMinutes: 60,
     timerStartedAt: new Date(nowMs - 20 * 60_000).toISOString(),
@@ -691,9 +681,9 @@ export const INITIAL_TRANSACTIONS: MasterTransaction[] = [
     outletSlug: 'parking',
     outletService: 'Car (4 wheels) · Day Parking',
     customerName: 'ABC-1234',
-    employeeHandler: 'Front-Desk (Admin)',
-    employeeId: 'usr-admin-1',
-    cashReceivedBy: 'Kuya Ben',
+    employeeHandler: 'Kuya Ben (Parking Lot)',
+    employeeId: 'usr-parking-1',
+    cashReceivedBy: 'Kuya Ben (Parking Lot)',
     transactionAmount: 50,
     discountApplied: false,
     discount: 0,
@@ -714,25 +704,24 @@ export const INITIAL_TRANSACTIONS: MasterTransaction[] = [
     transactionID: 'TRX-2026-0009',
     outletName: 'Events & Location Rentals',
     outletSlug: 'events',
-    outletService: 'Pre-Christmas / Year-End Party Hall',
+    outletService: 'Dine-in Area · Year-End Corporate Dinner (60 pax)',
     customerName: 'BPI Family Financial Dept',
-    employeeHandler: 'Front-Desk (Admin)',
-    employeeId: 'usr-admin-1',
+    employeeHandler: 'Bea Mendoza (Reservations)',
+    employeeId: 'usr-reservations-1',
     cashReceivedBy: null,
-    transactionAmount: 25000,
+    transactionAmount: 0,
     discountApplied: false,
     discount: 0,
-    totalAmount: 25000,
-    amountPaid: 10000,
-    balanceDue: 15000,
+    totalAmount: 0,
+    amountPaid: 0,
+    balanceDue: 0,
     transactionStatus: 'pending',
     transactionDateTime: new Date(nowMs - 300 * 60_000).toISOString(),
-    paymentArrangement: 'Down Payment',
-    paymentChannel: 'QRPh',
-    initialPaymentMode: 'QRPh',
+    paymentArrangement: 'Pay Later',
+    paymentChannel: 'Cash',
+    initialPaymentMode: 'Cash',
     outletRefTable: 'events_transactions',
     outletRefId: 'evt-001',
-    qrToken: 'QRPH-2026-EVT-001',
     version: 1,
   },
   {
@@ -741,9 +730,9 @@ export const INITIAL_TRANSACTIONS: MasterTransaction[] = [
     outletSlug: 'tabletennis',
     outletService: 'Table 1 · 1 Hour (₱250/hr)',
     customerName: 'Glenn Tan',
-    employeeHandler: 'Front-Desk (Admin)',
-    employeeId: 'usr-admin-1',
-    cashReceivedBy: 'Front-Desk Staff',
+    employeeHandler: 'Anna Santos (Front-Desk)',
+    employeeId: 'usr-frontdesk-1',
+    cashReceivedBy: 'Anna Santos (Front-Desk)',
     transactionAmount: 250,
     discountApplied: false,
     discount: 0,
@@ -787,7 +776,9 @@ export const INITIAL_HOSTEL_ROWS: HostelTransaction[] = [
     roomRatePerNight: 4480,
     bookingSource: 'Walk-in',
     checkIn: isoNow.split('T')[0],
+    checkInTime: '00:00',
     checkOut: new Date(nowMs + 86400_000).toISOString().split('T')[0],
+    checkOutTime: '12:00',
     numberOfNights: 1,
     amenities: 'Swimming pool',
     vatIncluded: true,
@@ -892,10 +883,19 @@ export const INITIAL_EVENTS_ROWS: EventsTransaction[] = [
   {
     eventsID: 'evt-001',
     transactionId: 'TRX-2026-0009',
-    eventType: 'Pre-Christmas Party',
+    contactPerson: 'Elena Mercado',
+    pax: 60,
+    mobileNumber: '0917-555-0192',
+    emailAddress: 'elena.mercado@bpifamily.example.ph',
+    eventTitle: 'Year-End Corporate Dinner',
+    timeRangeStart: '18:00',
+    timeRangeEnd: '22:00',
+    specificTimeStart: '18:30',
     eventDate: '2026-12-15',
-    headcount: 60,
-    spaceReserved: 'Grand Function Terrace',
+    venue: 'Dine-in Area',
+    category: 'Corporate Celebration & Plated Buffet',
+    fnbItems: ['Crispy Pata', 'Beef Bulalo', 'Pork Sisig w/ Egg', 'Houseblend Pitcher'],
+    fnbItemsRaw: 'Crispy Pata, Beef Bulalo, Pork Sisig w/ Egg, Houseblend Pitcher',
   },
 ];
 
@@ -906,7 +906,7 @@ export const INITIAL_CASH_CONFIRMATIONS: CashConfirmation[] = [
     outletName: 'Hostel',
     customerName: 'Samantha Lee',
     amount: 4480,
-    cashReceivedBy: 'Anna Santos',
+    cashReceivedBy: 'Anna Santos (Front-Desk)',
     status: 'pending_audit',
     createdAt: new Date(nowMs - 118 * 60_000).toISOString(),
   },
@@ -916,7 +916,7 @@ export const INITIAL_CASH_CONFIRMATIONS: CashConfirmation[] = [
     outletName: 'Restaurant / Food & Beverage',
     customerName: 'Table 4 (Walk-in)',
     amount: 1710,
-    cashReceivedBy: 'Chef Paolo',
+    cashReceivedBy: 'Chef Paolo (F&B POS)',
     status: 'pending_audit',
     createdAt: new Date(nowMs - 90 * 60_000).toISOString(),
   },
@@ -926,7 +926,7 @@ export const INITIAL_CASH_CONFIRMATIONS: CashConfirmation[] = [
     outletName: 'Parking Lot',
     customerName: 'ABC-1234',
     amount: 50,
-    cashReceivedBy: 'Kuya Ben',
+    cashReceivedBy: 'Kuya Ben (Parking Lot)',
     status: 'confirmed',
     approvedBy: 'Sofia Reyes (Accountant)',
     approvedAt: new Date(nowMs - 60 * 60_000).toISOString(),
@@ -934,16 +934,17 @@ export const INITIAL_CASH_CONFIRMATIONS: CashConfirmation[] = [
   },
 ];
 
+// Void requests strictly target PENDING transactions under Revision 004 immutability rules
 export const INITIAL_VOID_REQUESTS: VoidRequest[] = [
   {
     id: 'void-001',
-    transactionId: 'TRX-2026-0008',
-    requestedBy: 'usr-admin-1',
-    requestedByName: 'Front-Desk (Admin)',
-    requestedByRole: 'admin',
-    outletName: 'Parking Lot',
-    amount: 50,
-    reason: 'Customer vehicle mistakenly logged with duplicate ticket entry.',
+    transactionId: 'TRX-2026-0009',
+    requestedBy: 'usr-reservations-1',
+    requestedByName: 'Bea Mendoza (Reservations)',
+    requestedByRole: 'reservations',
+    outletName: 'Events & Location Rentals',
+    amount: 0,
+    reason: 'Client requested rescheduling to January pending revised F&B headcount.',
     status: 'pending',
     createdAt: new Date(nowMs - 100 * 60_000).toISOString(),
   },
@@ -968,7 +969,7 @@ export const INITIAL_INSTALLMENTS: PaymentInstallment[] = [
     paymentChannel: 'Cash',
     amount: 4480,
     status: 'confirmed',
-    cashReceivedBy: 'Anna Santos',
+    cashReceivedBy: 'Anna Santos (Front-Desk)',
     paidAt: new Date(nowMs - 118 * 60_000).toISOString(),
     createdAt: new Date(nowMs - 120 * 60_000).toISOString(),
   },
@@ -979,7 +980,7 @@ export const INITIAL_INSTALLMENTS: PaymentInstallment[] = [
     paymentChannel: 'Cash',
     amount: 2500,
     status: 'confirmed',
-    cashReceivedBy: 'Coach Manny',
+    cashReceivedBy: 'Anna Santos (Front-Desk)',
     paidAt: new Date(nowMs - 180 * 60_000).toISOString(),
     createdAt: new Date(nowMs - 180 * 60_000).toISOString(),
   },
@@ -1001,7 +1002,7 @@ export const INITIAL_INSTALLMENTS: PaymentInstallment[] = [
     paymentChannel: 'Cash',
     amount: 1710,
     status: 'confirmed',
-    cashReceivedBy: 'Chef Paolo',
+    cashReceivedBy: 'Chef Paolo (F&B POS)',
     paidAt: new Date(nowMs - 90 * 60_000).toISOString(),
     createdAt: new Date(nowMs - 95 * 60_000).toISOString(),
   },
@@ -1010,9 +1011,9 @@ export const INITIAL_INSTALLMENTS: PaymentInstallment[] = [
     transactionId: 'TRX-2026-0007',
     phase: 'initial',
     paymentChannel: 'Cash',
-    amount: 200,
+    amount: 400,
     status: 'confirmed',
-    cashReceivedBy: 'Front-Desk Staff',
+    cashReceivedBy: 'Anna Santos (Front-Desk)',
     paidAt: new Date(nowMs - 20 * 60_000).toISOString(),
     createdAt: new Date(nowMs - 20 * 60_000).toISOString(),
   },
@@ -1023,20 +1024,9 @@ export const INITIAL_INSTALLMENTS: PaymentInstallment[] = [
     paymentChannel: 'Cash',
     amount: 50,
     status: 'confirmed',
-    cashReceivedBy: 'Kuya Ben',
+    cashReceivedBy: 'Kuya Ben (Parking Lot)',
     paidAt: new Date(nowMs - 140 * 60_000).toISOString(),
     createdAt: new Date(nowMs - 140 * 60_000).toISOString(),
-  },
-  {
-    installmentID: 'inst-009',
-    transactionId: 'TRX-2026-0009',
-    phase: 'initial',
-    paymentChannel: 'QRPh',
-    amount: 10000,
-    status: 'confirmed',
-    qrToken: 'QRPH-2026-EVT-001',
-    paidAt: new Date(nowMs - 300 * 60_000).toISOString(),
-    createdAt: new Date(nowMs - 300 * 60_000).toISOString(),
   },
   {
     installmentID: 'inst-010',
@@ -1045,7 +1035,7 @@ export const INITIAL_INSTALLMENTS: PaymentInstallment[] = [
     paymentChannel: 'Cash',
     amount: 250,
     status: 'confirmed',
-    cashReceivedBy: 'Front-Desk Staff',
+    cashReceivedBy: 'Anna Santos (Front-Desk)',
     paidAt: new Date(nowMs - 10 * 60_000).toISOString(),
     createdAt: new Date(nowMs - 10 * 60_000).toISOString(),
   },
@@ -1062,9 +1052,9 @@ export const INITIAL_CALENDAR_EVENTS: CalendarEventRecord[] = [
     start: new Date(nowMs + 2 * 86_400_000).toISOString().slice(0, 10),
     end: new Date(nowMs + 3 * 86_400_000).toISOString().slice(0, 10),
     allDay: true,
-    notes: 'Grand Terrace setup starts 2:00 PM · AV & F&B catering coordinated.',
+    notes: 'Dine-in Area setup starts 2:00 PM · AV & F&B catering coordinated.',
     status: 'scheduled',
-    createdBy: 'Front-Desk (Admin)',
+    createdBy: 'Bea Mendoza (Reservations)',
     createdAt: new Date(nowMs - 180 * 60_000).toISOString(),
   },
   {
@@ -1079,7 +1069,7 @@ export const INITIAL_CALENDAR_EVENTS: CalendarEventRecord[] = [
     allDay: false,
     notes: '4 paddles & 4 balls reserved.',
     status: 'scheduled',
-    createdBy: 'Front-Desk (Admin)',
+    createdBy: 'Anna Santos (Front-Desk)',
     createdAt: new Date(nowMs - 120 * 60_000).toISOString(),
   },
   {
@@ -1094,7 +1084,7 @@ export const INITIAL_CALENDAR_EVENTS: CalendarEventRecord[] = [
     allDay: false,
     notes: 'Open to monthly and per-session boxing clients.',
     status: 'ongoing',
-    createdBy: 'Coach Manny (Gym & Combat)',
+    createdBy: 'Anna Santos (Front-Desk)',
     createdAt: new Date(nowMs - 90 * 60_000).toISOString(),
   },
   {
@@ -1109,7 +1099,7 @@ export const INITIAL_CALENDAR_EVENTS: CalendarEventRecord[] = [
     allDay: false,
     notes: '₱15,000 consumable F&B package hold.',
     status: 'scheduled',
-    createdBy: 'Front-Desk (Admin)',
+    createdBy: 'Bea Mendoza (Reservations)',
     createdAt: new Date(nowMs - 60 * 60_000).toISOString(),
   },
 ];

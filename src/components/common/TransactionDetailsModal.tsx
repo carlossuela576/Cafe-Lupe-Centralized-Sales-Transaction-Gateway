@@ -1,8 +1,10 @@
-import React from 'react';
-import { MasterTransaction } from '../../types';
+import React, { useState } from 'react';
+import { EventsTransaction, MasterTransaction } from '../../types';
 import { store } from '../../db/store';
 import { StatusChip } from './StatusChip';
-import { Timer, CalendarClock } from 'lucide-react';
+import { formatTimerEndManila } from '../../utils/timeFormat';
+import { downloadEventContractPdf } from '../../utils/pdfReport';
+import { Timer, CalendarClock, FileDown } from 'lucide-react';
 
 interface TransactionDetailsModalProps {
   transaction: MasterTransaction;
@@ -38,6 +40,7 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
   transaction,
   onClose,
 }) => {
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const childData = store.getOutletChildData(transaction.outletRefTable, transaction.outletRefId);
   const installments = store.getInstallments(transaction.transactionID);
 
@@ -47,6 +50,33 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
   const initialMode =
     initialInst?.paymentChannel || transaction.initialPaymentMode || transaction.paymentChannel;
   const balanceMode = balanceInst?.paymentChannel || transaction.balancePaymentMode || null;
+
+  const isEventsContract = transaction.outletSlug === 'events' && childData;
+
+  const handleDownloadContract = () => {
+    setPdfError(null);
+    try {
+      const evt = childData as EventsTransaction;
+      downloadEventContractPdf({
+        transactionID: transaction.transactionID,
+        contactPerson: evt.contactPerson || transaction.customerName,
+        pax: evt.pax || 1,
+        mobileNumber: evt.mobileNumber || '—',
+        emailAddress: evt.emailAddress || '—',
+        eventTitle: evt.eventTitle || transaction.outletService,
+        timeRangeStart: evt.timeRangeStart || '—',
+        timeRangeEnd: evt.timeRangeEnd || '—',
+        specificTimeStart: evt.specificTimeStart || '—',
+        eventDate: evt.eventDate || '—',
+        venue: evt.venue || '—',
+        category: evt.category || '—',
+        fnbItems: Array.isArray(evt.fnbItems) ? evt.fnbItems : [],
+        handledBy: transaction.employeeHandler,
+      });
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'Unable to generate PDF contract.');
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 animate-in fade-in duration-150">
@@ -89,16 +119,39 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
           </span>
         </div>
 
-        {/* Live / Stopped Timer Readout */}
+        {/* Live / Stopped Timer Readout + Philippine Time TimerEndDisplay */}
         {(transaction.timerEndsAt || transaction.timerStoppedAt) && (
-          <div className="p-3.5 rounded-2xl bg-[#FFE27A] text-[#1A1A1A] flex items-center justify-between">
-            <span className="text-xs font-bold flex items-center gap-1.5">
-              <Timer className="w-4 h-4" />
-              {transaction.timerStoppedAt ? 'Session timer' : 'Remaining session time'}
-            </span>
+          <div className="p-3.5 rounded-2xl bg-[#FFE27A] text-[#1A1A1A] flex items-center justify-between gap-3">
+            <div>
+              <span className="text-xs font-bold flex items-center gap-1.5">
+                <Timer className="w-4 h-4" />
+                {transaction.timerStoppedAt ? 'Session timer' : 'Remaining session time'}
+              </span>
+              {!transaction.timerStoppedAt && transaction.timerEndsAt && (
+                <div className="text-[11px] font-bold text-[#1A1A1A]/75 mt-0.5 font-mono tabular-nums">
+                  {formatTimerEndManila(transaction.timerEndsAt)}
+                </div>
+              )}
+            </div>
             <span className="font-mono text-sm font-extrabold tabular-nums">
               {formatTimerReadout(transaction)}
             </span>
+          </div>
+        )}
+
+        {/* Borrow Money Banner if applicable */}
+        {transaction.isBorrowEntry && (
+          <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-950 text-xs space-y-1">
+            <div className="font-extrabold">Accountant Cash Borrow Entry</div>
+            <div>Reason: {transaction.borrowNote || '—'}</div>
+            <div className="text-[11px]">
+              Reimbursement status:{' '}
+              <strong>
+                {transaction.isReimbursed
+                  ? `Reimbursed by ${transaction.reimbursedBy || 'Accountant'}`
+                  : 'Active deduction (Pending Reimburse)'}
+              </strong>
+            </div>
           </div>
         )}
 
@@ -159,78 +212,82 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
           </div>
         </div>
 
-        {/* Individual Payment Modes Breakdown (Revision 002 Requirement #3) */}
-        <div className="bg-white rounded-2xl p-4 border border-gray-200 space-y-2 text-xs">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
-            Payment Mode Breakdown (payment_installments)
-          </div>
-          <div className="flex items-center justify-between gap-3 py-1.5 border-b border-gray-100">
-            <div>
-              <div className="font-bold text-[#1A1A1A]">
-                {transaction.paymentArrangement === 'Down Payment'
-                  ? 'Initial Down Payment Mode'
-                  : 'Initial Payment Mode'}
-              </div>
-              <div className="text-[11px] text-gray-500">
-                {initialInst
-                  ? `${initialInst.status.toUpperCase()}${
-                      initialInst.paidAt
-                        ? ` · ${new Date(initialInst.paidAt).toLocaleString()}`
-                        : ' · Awaiting confirmation'
-                    }`
-                  : transaction.paidAt
-                  ? `Settled · ${new Date(transaction.paidAt).toLocaleString()}`
-                  : 'Recorded'}
-              </div>
+        {/* Individual Payment Modes Breakdown */}
+        {!transaction.isBorrowEntry && (
+          <div className="bg-white rounded-2xl p-4 border border-gray-200 space-y-2 text-xs">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
+              Payment Mode Breakdown (payment_installments)
             </div>
-            <div className="text-right shrink-0">
-              <span className="px-2 py-0.5 rounded-md bg-[#FFE27A] text-[#1A1A1A] font-extrabold text-[11px]">
-                {initialMode === 'QRPh' ? 'QR Ph' : initialMode}
-              </span>
-              {initialInst && (
-                <div className="font-mono font-bold text-[#1A1A1A] tabular-nums mt-0.5">
-                  ₱{initialInst.amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {(transaction.paymentArrangement === 'Down Payment' || balanceInst || balanceMode) && (
-            <div className="flex items-center justify-between gap-3 py-1.5">
+            <div className="flex items-center justify-between gap-3 py-1.5 border-b border-gray-100">
               <div>
-                <div className="font-bold text-[#1A1A1A]">Remaining Balance Payment Mode</div>
+                <div className="font-bold text-[#1A1A1A]">
+                  {transaction.paymentArrangement === 'Down Payment'
+                    ? 'Initial Down Payment Mode'
+                    : 'Initial Payment Mode'}
+                </div>
                 <div className="text-[11px] text-gray-500">
-                  {balanceInst
-                    ? `${balanceInst.status.toUpperCase()}${
-                        balanceInst.paidAt
-                          ? ` · ${new Date(balanceInst.paidAt).toLocaleString()}`
-                          : ' · Pending settlement'
+                  {initialInst
+                    ? `${initialInst.status.toUpperCase()}${
+                        initialInst.paidAt
+                          ? ` · ${new Date(initialInst.paidAt).toLocaleString()}`
+                          : ' · Awaiting confirmation'
                       }`
-                    : transaction.balanceDue > 0
-                    ? 'Awaiting follow-up payment'
-                    : 'Not applicable'}
+                    : transaction.paidAt
+                    ? `Settled · ${new Date(transaction.paidAt).toLocaleString()}`
+                    : transaction.paymentArrangement === 'Pay Later'
+                    ? 'Pay Later arrangement'
+                    : 'Recorded'}
                 </div>
               </div>
               <div className="text-right shrink-0">
-                {balanceMode ? (
-                  <span className="px-2 py-0.5 rounded-md bg-gray-900 text-white font-extrabold text-[11px]">
-                    {balanceMode === 'QRPh' ? 'QR Ph' : balanceMode}
-                  </span>
-                ) : (
-                  <span className="px-2 py-0.5 rounded-md bg-gray-100 text-gray-500 font-bold text-[11px]">
-                    Unpaid
-                  </span>
+                <span className="px-2 py-0.5 rounded-md bg-[#FFE27A] text-[#1A1A1A] font-extrabold text-[11px]">
+                  {initialMode === 'QRPh' ? 'QR Ph' : initialMode}
+                </span>
+                {initialInst && (
+                  <div className="font-mono font-bold text-[#1A1A1A] tabular-nums mt-0.5">
+                    ₱{initialInst.amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                  </div>
                 )}
-                <div className="font-mono font-bold text-[#1A1A1A] tabular-nums mt-0.5">
-                  ₱
-                  {(balanceInst ? balanceInst.amount : transaction.balanceDue).toLocaleString('en-PH', {
-                    minimumFractionDigits: 2,
-                  })}
-                </div>
               </div>
             </div>
-          )}
-        </div>
+
+            {(transaction.paymentArrangement === 'Down Payment' || balanceInst || balanceMode) && (
+              <div className="flex items-center justify-between gap-3 py-1.5">
+                <div>
+                  <div className="font-bold text-[#1A1A1A]">Remaining Balance Payment Mode</div>
+                  <div className="text-[11px] text-gray-500">
+                    {balanceInst
+                      ? `${balanceInst.status.toUpperCase()}${
+                          balanceInst.paidAt
+                            ? ` · ${new Date(balanceInst.paidAt).toLocaleString()}`
+                            : ' · Pending settlement'
+                        }`
+                      : transaction.balanceDue > 0
+                      ? 'Awaiting follow-up payment'
+                      : 'Not applicable'}
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  {balanceMode ? (
+                    <span className="px-2 py-0.5 rounded-md bg-gray-900 text-white font-extrabold text-[11px]">
+                      {balanceMode === 'QRPh' ? 'QR Ph' : balanceMode}
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-md bg-gray-100 text-gray-500 font-bold text-[11px]">
+                      Unpaid
+                    </span>
+                  )}
+                  <div className="font-mono font-bold text-[#1A1A1A] tabular-nums mt-0.5">
+                    ₱
+                    {(balanceInst ? balanceInst.amount : transaction.balanceDue).toLocaleString('en-PH', {
+                      minimumFractionDigits: 2,
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Child Table Specific Attributes */}
         <div className="bg-[#F7F7F7] rounded-2xl p-4 space-y-1.5 font-mono text-xs">
@@ -264,13 +321,31 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          className="w-full py-2.5 rounded-xl bg-[#1A1A1A] text-white text-xs font-bold cursor-pointer"
-        >
-          Close
-        </button>
+        {pdfError && (
+          <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+            {pdfError}
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-2">
+          {isEventsContract && (
+            <button
+              type="button"
+              onClick={handleDownloadContract}
+              className="flex-1 py-2.5 px-4 rounded-xl bg-[#FFE27A] hover:bg-[#fed650] text-[#1A1A1A] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <FileDown className="w-4 h-4" />
+              Download PDF Contract
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex-1 py-2.5 px-4 rounded-xl bg-[#1A1A1A] text-white text-xs font-bold cursor-pointer"
+          >
+            Close
+          </button>
+        </div>
       </div>
     </div>
   );

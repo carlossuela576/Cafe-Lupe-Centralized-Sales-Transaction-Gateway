@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { MasterTransaction } from '../../types';
 import { store, calculateDiscountBreakdown } from '../../db/store';
+import { formatTimerEndManila } from '../../utils/timeFormat';
 import { Bell } from 'lucide-react';
 
 interface GlobalTimerAlertOverlayProps {
@@ -61,7 +62,7 @@ export const GlobalTimerAlertOverlay: React.FC<GlobalTimerAlertOverlayProps> = (
               </div>
               <div>
                 <span className="inline-block px-2 py-0.5 rounded-md bg-[#FFE27A] text-[#1A1A1A] text-[10px] font-extrabold uppercase tracking-wider">
-                  Global Front-Desk Alert
+                  Global Operations Timer Alert
                 </span>
                 <h2
                   id="global-expired-timer-heading"
@@ -86,8 +87,8 @@ export const GlobalTimerAlertOverlay: React.FC<GlobalTimerAlertOverlayProps> = (
                     <div className="font-semibold text-[#1A1A1A]/85 mt-0.5">
                       {tx.outletName} · {tx.outletService}
                     </div>
-                    <div className="font-mono text-[11px] text-[#1A1A1A]/70 mt-0.5">
-                      {tx.transactionID}
+                    <div className="font-mono text-[11px] text-[#1A1A1A]/75 mt-0.5 tabular-nums">
+                      {tx.transactionID} · {formatTimerEndManila(tx.timerEndsAt)}
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
