@@ -903,6 +903,7 @@ export const INITIAL_CASH_CONFIRMATIONS: CashConfirmation[] = [
   {
     id: 'csh-001',
     transactionId: 'TRX-2026-0002',
+    outletSlug: 'hostel',
     outletName: 'Hostel',
     customerName: 'Samantha Lee',
     amount: 4480,
@@ -913,6 +914,7 @@ export const INITIAL_CASH_CONFIRMATIONS: CashConfirmation[] = [
   {
     id: 'csh-002',
     transactionId: 'TRX-2026-0005',
+    outletSlug: 'fnb',
     outletName: 'Restaurant / Food & Beverage',
     customerName: 'Table 4 (Walk-in)',
     amount: 1710,
@@ -923,6 +925,7 @@ export const INITIAL_CASH_CONFIRMATIONS: CashConfirmation[] = [
   {
     id: 'csh-003',
     transactionId: 'TRX-2026-0008',
+    outletSlug: 'parking',
     outletName: 'Parking Lot',
     customerName: 'ABC-1234',
     amount: 50,

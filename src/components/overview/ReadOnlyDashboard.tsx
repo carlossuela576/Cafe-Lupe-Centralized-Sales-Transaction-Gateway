@@ -39,6 +39,7 @@ export const ReadOnlyDashboard: React.FC<ReadOnlyDashboardProps> = ({ currentUse
       !t.timerStoppedAt &&
       t.transactionStatus !== 'void' &&
       !t.isBorrowEntry &&
+      (!t.timerStartedAt || new Date(t.timerStartedAt).getTime() <= nowMs) &&
       (!t.timerAcknowledged || new Date(t.timerEndsAt).getTime() > nowMs)
   );
 

@@ -75,6 +75,8 @@ export interface MasterTransaction {
 
   transactionStatus: TransactionStatus;
   transactionDateTime: string;
+  scheduledAt?: string | null;
+  isReservation?: boolean;
   paymentArrangement: PaymentArrangement;
   paymentChannel: PaymentChannel;
   initialPaymentMode?: PaymentChannel | null;
@@ -328,14 +330,25 @@ export interface CashConfirmation {
   id: string;
   transactionId: string;
   installmentId?: string | null;
+  outletSlug?: OutletSlug;
   outletName: string;
   customerName: string;
   amount: number;
   cashReceivedBy?: string | null;
-  status: 'pending_audit' | 'confirmed';
+  status: 'pending_audit' | 'confirmed' | 'deposited';
   approvedBy?: string | null;
   approvedAt?: string | null;
+  depositedBy?: string | null;
+  depositedAt?: string | null;
   createdAt: string;
+}
+
+export interface OutletCashOnHandSummary {
+  outlet: Outlet;
+  confirmedGross: number;
+  activeBorrowed: number;
+  cashOnHand: number;
+  confirmedCount: number;
 }
 
 // Normalized Split Payment Installments (Revision 002)

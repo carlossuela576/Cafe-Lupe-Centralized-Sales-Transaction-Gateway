@@ -277,7 +277,7 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
       dividerBefore: true,
       sectionLabel: 'AI Suite',
     },
-    { id: 'analysis', label: 'Financial Analysis', icon: LineChart },
+    { id: 'analysis', label: 'Revenue Analysis', icon: LineChart },
     { id: 'forecasting', label: 'Forecasting', icon: TrendingUp },
     { id: 'advisor', label: 'Decision Advisor', icon: Bot },
   ];
@@ -719,7 +719,7 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
                 Cash Payment Confirmation
               </h1>
               <p className="text-xs text-gray-500 mt-0.5">
-                Audit and confirm staff-collected cash payments ({pendingCashItems.length} pending)
+                Audit staff cash receipts, manage live cash on hand, and mark deposited bank batches ({pendingCashItems.length} pending audit)
               </p>
             </div>
             <div className="relative">
@@ -732,6 +732,35 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
                 className="pl-8 pr-3 py-2 rounded-xl border border-gray-200 bg-white text-xs text-[#1A1A1A] outline-none focus:border-[#1A1A1A] w-full sm:w-64"
               />
             </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <StatTile
+              label="Cafe Lupe Cash on Hand"
+              value={`₱${store.getCashOnHand().toLocaleString('en-PH', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}`}
+              sub="Confirmed cash minus active borrows (excludes Deposited)"
+              isHighlight={true}
+            />
+            <StatTile
+              label="Pending Cash Audit"
+              value={pendingCashItems.length}
+              sub={`₱${pendingCashItems
+                .reduce((s, c) => s + c.amount, 0)
+                .toLocaleString('en-PH', { minimumFractionDigits: 2 })} awaiting confirmation`}
+            />
+            <StatTile
+              label="Deposited to Bank"
+              value={`₱${cashConfirmations
+                .filter((c) => c.status === 'deposited')
+                .reduce((s, c) => s + c.amount, 0)
+                .toLocaleString('en-PH', { minimumFractionDigits: 2 })}`}
+              sub={`${
+                cashConfirmations.filter((c) => c.status === 'deposited').length
+              } entries permanently removed from cash on hand`}
+            />
           </div>
 
           <div className="bg-white rounded-2xl border border-gray-200/90 overflow-hidden">
@@ -780,15 +809,41 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
                           type="button"
                           onClick={() => {
                             store.approveCashConfirmation(c.id, user.name);
-                            showNotice('info', `Cash payment for ${c.transactionId} confirmed.`);
+                            showNotice(
+                              'info',
+                              `Cash payment for ${c.transactionId} confirmed and added to cash on hand.`
+                            );
                           }}
                           className="px-4 py-2 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] font-bold cursor-pointer"
                         >
                           Confirm cash
                         </button>
+                      ) : c.status === 'confirmed' ? (
+                        <>
+                          <span className="px-3 py-1 rounded-full bg-[#FFE27A] text-[#1A1A1A] font-bold text-[11px]">
+                            Confirmed
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = store.depositCashConfirmation(c.id, user.name);
+                              if (res.success) {
+                                showNotice(
+                                  'info',
+                                  `${c.transactionId} marked Deposited and deducted from cash on hand.`
+                                );
+                              } else {
+                                showNotice('warn', res.error || 'Unable to mark as Deposited.');
+                              }
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-[#1A1A1A] hover:bg-black text-white font-bold cursor-pointer"
+                          >
+                            Deposit
+                          </button>
+                        </>
                       ) : (
-                        <span className="px-3 py-1 rounded-full bg-[#FFE27A] text-[#1A1A1A] font-bold text-[11px]">
-                          Confirmed
+                        <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[11px]">
+                          Deposited
                         </span>
                       )}
                     </div>
@@ -1039,13 +1094,69 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
       {/* TAB 5: BORROW MONEY */}
       {activeTab === 'borrow' && (
         <div className="space-y-6">
-          <div>
-            <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
-              Borrow Money &amp; Cash Reimbursements
-            </h1>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Record temporary cash withdrawals from any outlet drawer; entries sync immediately to Master Ledger and Cash Deposit Validation
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
+                Borrow Money &amp; Cash Reimbursements
+              </h1>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Borrowing draws strictly from each outlet&apos;s available cash on hand and syncs immediately to Master Ledger
+              </p>
+            </div>
+            <div className="px-4 py-2.5 rounded-2xl bg-[#FFE27A] border border-[#1A1A1A]/15 text-xs shrink-0">
+              <span className="text-[#1A1A1A]/75 font-semibold mr-2">Cafe Lupe Cash on Hand:</span>
+              <span className="font-extrabold text-[#1A1A1A] tabular-nums">
+                ₱{store.getCashOnHand().toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+              </span>
+            </div>
+          </div>
+
+          {/* Per-Outlet Cash Breakdown (All Time Confirmed Cash minus Active Borrows) */}
+          <div className="bg-white rounded-2xl p-4 border border-gray-200/90 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-gray-500">
+                Per-Outlet Cash Breakdown (cash_on_hand)
+              </span>
+              <span className="text-[11px] text-gray-500">
+                Confirmed cash minus active un-reimbursed borrows (click an outlet to select)
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+              {store.getPerOutletCashOnHandBreakdown().map((item) => {
+                const isSelected = borrowOutletSlug === item.outlet.slug;
+                return (
+                  <button
+                    key={item.outlet.id}
+                    type="button"
+                    onClick={() => setBorrowOutletSlug(item.outlet.slug)}
+                    className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#FFE27A] border-[#1A1A1A] shadow-2xs'
+                        : 'bg-[#F7F7F7]/70 border-gray-200/80 hover:border-gray-300'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold text-[#1A1A1A] truncate">
+                      {item.outlet.name}
+                    </div>
+                    <div className="text-sm font-extrabold text-[#1A1A1A] tabular-nums mt-0.5">
+                      ₱{item.cashOnHand.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                    </div>
+                    <div className="text-[10px] text-gray-600 tabular-nums mt-0.5">
+                      {item.confirmedCount} confirmed
+                      {item.activeBorrowed > 0 ? (
+                        <span className="text-[#DC2626] font-bold">
+                          {' '}
+                          (-₱{item.activeBorrowed.toLocaleString('en-PH', {
+                            minimumFractionDigits: 2,
+                          })}{' '}
+                          borrowed)
+                        </span>
+                      ) : null}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -1054,7 +1165,15 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
               onSubmit={handleBorrowSubmit}
               className="lg:col-span-5 bg-white rounded-2xl p-6 border border-gray-200/90 space-y-4 self-start"
             >
-              <div className="text-sm font-bold text-[#1A1A1A]">Record Cash Borrow</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-sm font-bold text-[#1A1A1A]">Record Cash Borrow</div>
+                <div className="text-[11px] font-bold text-gray-600 tabular-nums">
+                  Available: ₱
+                  {store
+                    .getCashOnHand(borrowOutletSlug)
+                    .toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                </div>
+              </div>
 
               <div>
                 <label className="block text-xs font-semibold text-gray-600 mb-1">Outlet</label>
@@ -1066,7 +1185,11 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
                   >
                     {outlets.map((o) => (
                       <option key={o.id} value={o.slug}>
-                        {o.name}
+                        {o.name} (₱
+                        {store
+                          .getCashOnHand(o.slug)
+                          .toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                        )
                       </option>
                     ))}
                   </select>
@@ -1088,6 +1211,15 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
                   className="w-full p-2.5 rounded-xl border border-gray-300 text-sm font-extrabold text-[#1A1A1A] tabular-nums outline-none focus:border-[#1A1A1A]"
                   required
                 />
+                {Number(borrowAmount) > store.getCashOnHand(borrowOutletSlug) && (
+                  <p className="mt-1 text-[11px] font-bold text-[#DC2626]">
+                    Exceeds available outlet cash_on_hand (₱
+                    {store
+                      .getCashOnHand(borrowOutletSlug)
+                      .toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                    ).
+                  </p>
+                )}
               </div>
 
               <div>

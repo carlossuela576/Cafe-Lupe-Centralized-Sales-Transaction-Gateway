@@ -30,10 +30,12 @@ export const GlobalTimerAlertOverlay: React.FC<GlobalTimerAlertOverlayProps> = (
 
   const expiredTimedTxs = transactions.filter(
     (t) =>
+      !t.isBorrowEntry &&
       t.timerEndsAt &&
       !t.timerStoppedAt &&
       !t.timerAcknowledged &&
       t.transactionStatus !== 'void' &&
+      (!t.timerStartedAt || new Date(t.timerStartedAt).getTime() <= nowMs) &&
       new Date(t.timerEndsAt).getTime() <= nowMs
   );
 

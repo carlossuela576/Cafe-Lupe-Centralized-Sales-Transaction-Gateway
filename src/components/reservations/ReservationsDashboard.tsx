@@ -27,7 +27,16 @@ import {
   Ban,
   RotateCcw,
   XCircle,
+  Search,
+  ChevronDown,
+  Clock,
 } from 'lucide-react';
+import {
+  formatDateTimeManila,
+  getManilaDateKeyFromIso,
+  getManilaTimeHHmmFromIso,
+  getManilaTodayDateString,
+} from '../../utils/timeFormat';
 
 interface ReservationsDashboardProps {
   user: User;
@@ -36,6 +45,22 @@ interface ReservationsDashboardProps {
 }
 
 type ReservationsTab = 'calendar' | 'list' | 'create';
+
+interface UpcomingReservationRow {
+  key: string;
+  calendarID?: string;
+  transactionId?: string;
+  title: string;
+  customerName: string;
+  outletSlug: string;
+  outletName: string;
+  startIso: string;
+  startMs: number;
+  dateKey: string;
+  notes?: string;
+  tx?: MasterTransaction;
+  calEv?: CalendarEventRecord;
+}
 
 export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
   user,
@@ -47,8 +72,21 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventRecord[]>([]);
   const [transactions, setTransactions] = useState<MasterTransaction[]>([]);
   const [selectedOutlet, setSelectedOutlet] = useState<Outlet | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // Upcoming Reservations filters
+  const [resSearch, setResSearch] = useState('');
+  const [resDateFilter, setResDateFilter] = useState('');
+  const [resOutletFilter, setResOutletFilter] = useState<'all' | string>('all');
 
   const [detailTx, setDetailTx] = useState<MasterTransaction | null>(null);
+  const [detailCalendarEv, setDetailCalendarEv] = useState<CalendarEventRecord | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<UpcomingReservationRow | null>(null);
+  const [rebookTarget, setRebookTarget] = useState<UpcomingReservationRow | null>(null);
+  const [rebookDate, setRebookDate] = useState<string>(() => getManilaTodayDateString());
+  const [rebookTime, setRebookTime] = useState<string>('14:00');
+  const [rebookError, setRebookError] = useState<string | null>(null);
+
   const [qrModalTx, setQrModalTx] = useState<MasterTransaction | null>(null);
   const [initialCashDownTx, setInitialCashDownTx] = useState<MasterTransaction | null>(null);
   const [payBalanceTx, setPayBalanceTx] = useState<MasterTransaction | null>(null);
@@ -70,7 +108,11 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
   useEffect(() => {
     loadData();
     const unsub = store.subscribe(() => loadData());
-    return () => unsub();
+    const ticker = window.setInterval(() => setNowMs(Date.now()), 15000);
+    return () => {
+      unsub();
+      window.clearInterval(ticker);
+    };
   }, []);
 
   const showNotice = (type: 'info' | 'warn', text: string) => {
@@ -81,6 +123,84 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
   };
 
   const bookableOutlets = outlets.filter((o) => o.slug !== 'fnb');
+
+  // Merge active upcoming CalendarEventRecords and future reservation transactions (strictly startMs > nowMs)
+  const upcomingReservations: UpcomingReservationRow[] = (() => {
+    const rows: UpcomingReservationRow[] = [];
+    const coveredTxIds = new Set<string>();
+
+    calendarEvents.forEach((ev) => {
+      if (ev.status !== 'scheduled') return;
+      const linkedTx = ev.linkedTransactionId
+        ? transactions.find((t) => t.transactionID === ev.linkedTransactionId)
+        : undefined;
+      if (linkedTx && linkedTx.transactionStatus === 'void') return;
+      if (linkedTx) coveredTxIds.add(linkedTx.transactionID);
+
+      const hasExplicitOffset = /(Z|[+-]\d{2}:\d{2})$/.test(ev.start);
+      const isoStart = ev.start.includes('T')
+        ? hasExplicitOffset
+          ? ev.start
+          : `${ev.start}+08:00`
+        : `${ev.start}T09:00:00+08:00`;
+      const startMs = new Date(isoStart).getTime();
+      if (Number.isNaN(startMs) || startMs <= nowMs) return;
+
+      rows.push({
+        key: ev.calendarID,
+        calendarID: ev.calendarID,
+        transactionId: linkedTx?.transactionID || ev.linkedTransactionId || undefined,
+        title: ev.title,
+        customerName: ev.customerName,
+        outletSlug: ev.outletSlug,
+        outletName: ev.outletName,
+        startIso: isoStart,
+        startMs,
+        dateKey: getManilaDateKeyFromIso(isoStart) || ev.start.slice(0, 10),
+        notes: ev.notes,
+        tx: linkedTx,
+        calEv: ev,
+      });
+    });
+
+    transactions.forEach((tx) => {
+      if (tx.isBorrowEntry || tx.transactionStatus === 'void') return;
+      if (coveredTxIds.has(tx.transactionID)) return;
+      if (!tx.isReservation && !tx.scheduledAt) return;
+      const startIso = tx.scheduledAt || tx.transactionDateTime;
+      const startMs = new Date(startIso).getTime();
+      if (Number.isNaN(startMs) || startMs <= nowMs) return;
+
+      rows.push({
+        key: tx.transactionID,
+        transactionId: tx.transactionID,
+        title: tx.outletService,
+        customerName: tx.customerName,
+        outletSlug: tx.outletSlug,
+        outletName: tx.outletName,
+        startIso,
+        startMs,
+        dateKey: getManilaDateKeyFromIso(startIso),
+        notes: `${tx.paymentArrangement} · ${tx.paymentChannel}`,
+        tx,
+      });
+    });
+
+    return rows.sort((a, b) => a.startMs - b.startMs);
+  })();
+
+  const filteredUpcomingReservations = upcomingReservations.filter((item) => {
+    const matchesOutlet = resOutletFilter === 'all' || item.outletSlug === resOutletFilter;
+    const matchesDate = !resDateFilter || item.dateKey === resDateFilter;
+    const q = resSearch.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      item.customerName.toLowerCase().includes(q) ||
+      (item.transactionId || '').toLowerCase().includes(q) ||
+      item.title.toLowerCase().includes(q) ||
+      item.outletName.toLowerCase().includes(q);
+    return matchesOutlet && matchesDate && matchesSearch;
+  });
 
   const reservationTransactions = transactions.filter(
     (t) =>
@@ -145,13 +265,58 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
     }
   };
 
+  const handleConfirmCancelReservation = () => {
+    if (!cancelTarget) return;
+    const res = store.cancelUpcomingReservation({
+      calendarID: cancelTarget.calendarID,
+      transactionId: cancelTarget.transactionId,
+      actorName: user.name,
+    });
+    const label = cancelTarget.transactionId || cancelTarget.title;
+    setCancelTarget(null);
+    setDetailCalendarEv(null);
+    if (res.success) {
+      showNotice('info', `Booking ${label} cancelled and cleared from the calendar.`);
+    } else {
+      showNotice('warn', res.error || 'Unable to cancel booking.');
+    }
+  };
+
+  const handleOpenRebook = (item: UpcomingReservationRow) => {
+    setRebookTarget(item);
+    setRebookDate(item.dateKey || getManilaTodayDateString());
+    setRebookTime(getManilaTimeHHmmFromIso(item.startIso) || '14:00');
+    setRebookError(null);
+  };
+
+  const handleSubmitRebook = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rebookTarget) return;
+    const res = store.rebookReservation({
+      calendarID: rebookTarget.calendarID,
+      transactionId: rebookTarget.transactionId,
+      newDate: rebookDate,
+      newStartTime: rebookTime,
+      actorName: user.name,
+    });
+    if (!res.success) {
+      setRebookError(res.error || 'Selected time slot is unavailable.');
+      return;
+    }
+    const label = rebookTarget.transactionId || rebookTarget.title;
+    setRebookTarget(null);
+    setRebookError(null);
+    setDetailCalendarEv(null);
+    showNotice('info', `Booking ${label} rescheduled to ${rebookDate} ${rebookTime} PHT.`);
+  };
+
   const navItems: SidebarNavItem[] = [
     { id: 'calendar', label: 'Calendar', icon: CalendarIcon },
     {
       id: 'list',
       label: 'Reservations List',
       icon: ClipboardList,
-      badge: calendarEvents.filter((c) => c.status === 'scheduled').length,
+      badge: upcomingReservations.length,
     },
     { id: 'create', label: 'Create Transaction', icon: PlusCircle },
   ];
@@ -224,21 +389,21 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
               Reservations list
             </h1>
             <p className="text-xs text-gray-500 mt-0.5">
-              Calendar schedules &amp; Pay-Later / pending reservation transactions
+              Upcoming calendar schedules &amp; Pay-Later / pending reservation transactions
             </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <StatTile
-              label="Scheduled calendar items"
-              value={calendarEvents.filter((c) => c.status === 'scheduled').length}
-              sub="Active reservations"
+              label="Upcoming scheduled"
+              value={upcomingReservations.length}
+              sub="Future reservations (PHT)"
               isHighlight={true}
             />
             <StatTile
               label="Cancelled bookings"
               value={calendarEvents.filter((c) => c.status === 'cancelled').length}
-              sub="Ready for re-book"
+              sub="Removed from calendar"
             />
             <StatTile
               label="Pending Pay-Later"
@@ -251,57 +416,128 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
             />
           </div>
 
-          {/* Calendar Bookings Table */}
+          {/* Upcoming Calendar Reservations Card */}
           <div className="bg-white rounded-2xl border border-gray-200/90 overflow-hidden">
-            <div className="px-6 py-4 border-b border-gray-100 text-sm font-bold text-[#1A1A1A]">
-              Calendar reservations ({calendarEvents.length})
+            <div className="p-4 sm:px-6 border-b border-gray-100 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-bold text-[#1A1A1A]">
+                  Calendar reservations ({filteredUpcomingReservations.length})
+                </div>
+                <div className="text-[11px] text-gray-500">
+                  Strictly upcoming reservations · Click any reservation to inspect transaction details
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-2.5 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={resSearch}
+                    onChange={(e) => setResSearch(e.target.value)}
+                    placeholder="Search customer, ID, outlet..."
+                    className="pl-8 pr-3 py-1.5 rounded-xl border border-gray-200 text-xs text-[#1A1A1A] outline-none focus:border-[#1A1A1A] w-52"
+                  />
+                </div>
+
+                <input
+                  type="date"
+                  value={resDateFilter}
+                  onChange={(e) => setResDateFilter(e.target.value)}
+                  aria-label="Filter upcoming reservations by date"
+                  className="px-3 py-1.5 rounded-xl border border-gray-200 bg-white text-xs font-semibold text-[#1A1A1A] outline-none"
+                />
+                {resDateFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setResDateFilter('')}
+                    className="px-2.5 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-[11px] font-bold text-[#1A1A1A] cursor-pointer"
+                  >
+                    Clear date
+                  </button>
+                )}
+
+                <div className="relative">
+                  <select
+                    value={resOutletFilter}
+                    onChange={(e) => setResOutletFilter(e.target.value)}
+                    aria-label="Filter upcoming reservations by outlet"
+                    className="pl-3 pr-7 py-1.5 rounded-xl border border-gray-200 bg-white text-xs font-semibold text-[#1A1A1A] appearance-none cursor-pointer outline-none"
+                  >
+                    <option value="all">All outlets</option>
+                    {bookableOutlets.map((o) => (
+                      <option key={o.id} value={o.slug}>
+                        {o.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-gray-500 absolute right-2 top-2 pointer-events-none" />
+                </div>
+              </div>
             </div>
+
             <div className="divide-y divide-gray-100 text-xs">
-              {calendarEvents.length === 0 ? (
-                <div className="py-10 text-center text-gray-400">No calendar reservations yet.</div>
+              {filteredUpcomingReservations.length === 0 ? (
+                <div className="py-10 text-center text-gray-400">
+                  No upcoming reservations match your filters.
+                </div>
               ) : (
-                calendarEvents.map((ev) => (
+                filteredUpcomingReservations.map((item) => (
                   <div
-                    key={ev.calendarID}
-                    className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    key={item.key}
+                    onClick={() => {
+                      if (item.tx) {
+                        setDetailTx(item.tx);
+                      } else if (item.calEv) {
+                        setDetailCalendarEv(item.calEv);
+                      }
+                    }}
+                    className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-gray-50/70 transition-colors cursor-pointer"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-[#1A1A1A] text-sm">{ev.title}</span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                            ev.status === 'cancelled'
-                              ? 'bg-red-100 text-red-800'
-                              : 'bg-[#FFE27A] text-[#1A1A1A]'
-                          }`}
-                        >
-                          {ev.status}
+                        <span className="font-bold text-[#1A1A1A] text-sm">{item.title}</span>
+                        {item.transactionId && (
+                          <span className="font-mono text-[11px] font-semibold text-gray-500">
+                            {item.transactionId}
+                          </span>
+                        )}
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-[#FFE27A] text-[#1A1A1A]">
+                          Scheduled
                         </span>
                       </div>
-                      <div className="text-gray-600 mt-0.5">
-                        {ev.outletName} · {ev.customerName} · {ev.start.replace('T', ' ')}
+                      <div className="text-gray-600 mt-0.5 flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[#1A1A1A]">{item.outletName}</span>
+                        <span>·</span>
+                        <span>{item.customerName}</span>
+                        <span>·</span>
+                        <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-[#1A1A1A] tabular-nums">
+                          <Clock className="w-3 h-3 text-gray-400" />
+                          {formatDateTimeManila(item.startIso)}
+                        </span>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {ev.status === 'cancelled' ? (
-                        <button
-                          type="button"
-                          onClick={() => store.updateCalendarEventStatus(ev.calendarID, 'scheduled')}
-                          className="px-3 py-1.5 rounded-xl bg-[#FFE27A] hover:bg-[#fed650] text-[#1A1A1A] font-bold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          Re-book
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => store.updateCalendarEventStatus(ev.calendarID, 'cancelled')}
-                          className="px-3 py-1.5 rounded-xl bg-white border border-gray-300 hover:bg-gray-50 text-red-700 font-semibold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Ban className="w-3.5 h-3.5" />
-                          Cancel
-                        </button>
-                      )}
+
+                    <div
+                      className="flex items-center gap-2 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleOpenRebook(item)}
+                        className="px-3.5 py-2 rounded-xl bg-[#FFE27A] hover:bg-[#fed650] text-[#1A1A1A] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap min-h-[38px]"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Re-book
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCancelTarget(item)}
+                        className="px-3.5 py-2 rounded-xl bg-white border border-red-200 hover:bg-red-50 text-[#DC2626] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap min-h-[38px]"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        Cancel
+                      </button>
                     </div>
                   </div>
                 ))
@@ -559,6 +795,194 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* CANCEL UPCOMING RESERVATION CONFIRMATION MODAL */}
+      {cancelTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 animate-in fade-in duration-150"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cancel-booking-heading"
+        >
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-gray-200 shadow-2xl space-y-4">
+            <div className="space-y-1.5">
+              <h3 id="cancel-booking-heading" className="text-base font-extrabold text-[#1A1A1A]">
+                Are you sure to cancel this booking?
+              </h3>
+              <p className="text-xs text-gray-500">
+                This will remove the reservation from the Centralized Calendar and void its linked pending transaction.
+              </p>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-[#FAF8F2] border border-gray-200 text-xs space-y-1">
+              <div className="font-extrabold text-[#1A1A1A]">{cancelTarget.title}</div>
+              <div className="text-gray-600">
+                {cancelTarget.outletName} · {cancelTarget.customerName}
+              </div>
+              <div className="font-mono text-[11px] font-semibold text-[#1A1A1A] tabular-nums">
+                {cancelTarget.transactionId ? `${cancelTarget.transactionId} · ` : ''}
+                {formatDateTimeManila(cancelTarget.startIso)}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setCancelTarget(null)}
+                className="py-2.5 px-4 rounded-xl bg-white border border-gray-300 hover:bg-gray-50 text-[#1A1A1A] text-xs font-bold cursor-pointer min-h-[42px]"
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmCancelReservation}
+                className="py-2.5 px-4 rounded-xl bg-[#DC2626] hover:bg-[#b91c1c] text-white text-xs font-bold cursor-pointer min-h-[42px]"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* RE-BOOK UPCOMING RESERVATION MODAL (WITH SPACE AVAILABILITY CHECK) */}
+      {rebookTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 animate-in fade-in duration-150"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-gray-200 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold text-[#1A1A1A]">Re-book reservation</h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Select a new Philippine Time (PHT) schedule. Availability is checked automatically.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setRebookTarget(null);
+                  setRebookError(null);
+                }}
+                className="text-gray-400 hover:text-[#1A1A1A] text-sm px-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-[#FFE27A] text-[#1A1A1A] text-xs space-y-0.5">
+              <div className="font-extrabold">{rebookTarget.title}</div>
+              <div className="text-[#1A1A1A]/80">
+                {rebookTarget.outletName} · {rebookTarget.customerName}
+              </div>
+            </div>
+
+            <form onSubmit={handleSubmitRebook} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-gray-600 mb-1">New Date (PHT)</label>
+                  <input
+                    type="date"
+                    min={getManilaTodayDateString()}
+                    value={rebookDate}
+                    onChange={(e) => {
+                      setRebookDate(e.target.value);
+                      setRebookError(null);
+                    }}
+                    className="w-full p-2.5 rounded-xl border border-gray-300 bg-white font-semibold"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-gray-600 mb-1">New Start Time (PHT)</label>
+                  <input
+                    type="time"
+                    value={rebookTime}
+                    onChange={(e) => {
+                      setRebookTime(e.target.value);
+                      setRebookError(null);
+                    }}
+                    className="w-full p-2.5 rounded-xl border border-gray-300 bg-white font-semibold"
+                    required
+                  />
+                </div>
+              </div>
+
+              {rebookError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-semibold">
+                  {rebookError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRebookTarget(null);
+                    setRebookError(null);
+                  }}
+                  className="py-2.5 rounded-xl bg-white border border-gray-300 text-[#1A1A1A] font-semibold cursor-pointer min-h-[42px]"
+                >
+                  Back
+                </button>
+                <button
+                  type="submit"
+                  className="py-2.5 rounded-xl bg-[#FFE27A] hover:bg-[#fed650] text-[#1A1A1A] font-bold cursor-pointer min-h-[42px]"
+                >
+                  Confirm Re-book
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* FALLBACK CALENDAR BOOKING DETAIL MODAL (WHEN UNLINKED SEED EVENT) */}
+      {detailCalendarEv && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-gray-200 shadow-2xl space-y-4 text-xs">
+            <div className="flex items-start justify-between border-b border-gray-100 pb-3">
+              <div>
+                <h3 className="text-base font-extrabold text-[#1A1A1A]">{detailCalendarEv.title}</h3>
+                <p className="text-[11px] text-gray-500 font-mono mt-0.5">
+                  {detailCalendarEv.calendarID} · {detailCalendarEv.outletName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailCalendarEv(null)}
+                className="text-gray-400 hover:text-[#1A1A1A] text-sm px-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-4 rounded-2xl bg-[#F7F7F7] space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-gray-500">Customer</span>
+                <span className="font-bold text-[#1A1A1A]">{detailCalendarEv.customerName}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Scheduled Start</span>
+                <span className="font-mono font-bold text-[#1A1A1A]">
+                  {formatDateTimeManila(detailCalendarEv.start)}
+                </span>
+              </div>
+              {detailCalendarEv.notes && (
+                <div className="pt-1 text-gray-600">{detailCalendarEv.notes}</div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setDetailCalendarEv(null)}
+              className="w-full py-2.5 rounded-xl bg-[#1A1A1A] text-white font-bold cursor-pointer"
+            >
+              Close
+            </button>
           </div>
         </div>
       )}

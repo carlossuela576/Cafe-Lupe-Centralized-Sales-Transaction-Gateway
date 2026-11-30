@@ -4,26 +4,28 @@ A full-stack responsive web application for **Cafe Lupe** that centralizes trans
 
 ---
 
-## Key Features (Revision 004)
+## Key Features (Revision 005)
 
 - **Role Separation & Access Control**
-  - **Admin (`admin@cafelupe.com`):** Super-role across all outlets (`SuperAdminDashboard.tsx`) with `Dashboard`, `Master Ledger` (direct pending-only voiding), `Approvals` (staff registration approval + staff account deletion + void requests), `Outlets & Services`, `Deposit Slips` image audit viewer, and the **All-Outlet Switcher**.
+  - **Admin (`admin@cafelupe.com`):** Super-role across all outlets (`SuperAdminDashboard.tsx`) with `Dashboard`, `Master Ledger` (direct pending-only voiding), `Approvals` (staff registration approval + staff account deletion + void requests), unified 3-column `Outlets & Services` cards, `Deposit Slips` image audit viewer, and the **All-Outlet Switcher**.
   - **Front-Desk (`frontdesk@cafelupe.com`):** Non-admin operations portal (`AdminDashboard.tsx`) absorbing **Gym & Combat Training** while separating **Parking Lot** and **F&B POS** into standalone portals. Includes `Dashboard` (rolling timers, space availability, sync calendar) and `Master Ledger` (with global `Hide values` privacy eye toggle, KPI grid, and pending-only void requests).
-  - **Reservations (`reservations@cafelupe.com`):** Dedicated `ReservationsDashboard.tsx` featuring `Calendar`, `Reservations List` (one-click `Cancel Booking` / `Re-book` + pending/`Pay Later` settlement), and `Create Transaction` (the **only** role enabled to use the `Pay Later` arrangement).
+  - **Reservations (`reservations@cafelupe.com`):** Dedicated `ReservationsDashboard.tsx` featuring `Calendar`, `Reservations List` (strictly upcoming scheduled reservations with search/date/outlet filters, clickable Transaction Details, overlap-checked `Re-book`, and two-step `Cancel` confirmation voiding linked pending transactions), and `Create Transaction` (the **only** role enabled to use the `Pay Later` arrangement).
   - **Parking Lot (`parking@cafelupe.com`) & F&B POS (`fnb@cafelupe.com`):** Standalone staff portals.
-  - **Accountant (`accountant@cafelupe.com`):** Consolidated `Dashboard` (period KPIs + outlet chart + Master Ledger with one-click `Reimburse` + Centralized Calendar), `Cash Confirm`, `Approvals` (Account Approve/Delete + Void Request Approvals), `Outlets & Services`, `Borrow Money`, and the AI Suite (`Cash Deposit Validation`, `Financial Analysis` + PDF export, `Forecasting`, `Decision Advisor`).
+  - **Accountant (`accountant@cafelupe.com`):** Consolidated `Dashboard` (period KPIs + outlet chart + Master Ledger with one-click `Reimburse` + Centralized Calendar), `Cash Confirm` (live `Cafe Lupe Cash on Hand` summary + `Deposit` terminal transition), `Approvals`, `Outlets & Services`, `Borrow Money` (per-outlet `cash_on_hand` breakdown strip with `-₱ borrowed` deductions and liquidity enforcement), and the AI Suite (`Cash Deposit Validation`, `Revenue Analysis` + PDF export, `Forecasting`, `Decision Advisor`).
+- **Scheduled vs. Immediate Transactions & Calendar-First Booking**
+  - **5-Minute Schedule Threshold (`Asia/Manila`):** `Pickleball`, `Pool`, `KTV`, `Billiards`, `Table Tennis`, and `Parking Lot` forms include a Philippine Time Schedule Date & Time picker (`> 5 mins ahead` = future calendar reservation with deferred timer start; `<= 5 mins` = immediate session).
+  - **Calendar-First Outlet Picker:** Clicking any calendar date or `Add reservation` opens an Outlet Picker modal first (all bookable outlets excluding F&B POS), then pre-fills `OutletTransactionForm` so calendar bookings always generate synchronized `MasterTransaction` rows.
 - **Authentication Security & General Overview Mode**
   - **Forgot Password + 8-Digit OTP (`OTPAlgo.ts`):** Verifies existing staff email, renders an 8-digit numeric OTP confirmation card (`OTPConfirmationView.tsx`) with a 2-second red error shake & reset on mismatch, and updates the user's password in `store.ts`.
-  - **General View Log-in (`ReadOnlyDashboard.tsx`):** Credential-verified read-only operations monitor displaying **only** live Pending Rolling Timers (with Philippine Time `Ends ... PHT`), real-time Space/Room/Table Availability across outlets, and the read-only Centralized Calendar.
+  - **General View Log-in (`ReadOnlyDashboard.tsx`):** Credential-verified read-only operations monitor displaying **only** live Pending Rolling Timers (excluding future scheduled bookings & borrow rows, with Philippine Time `Ends ... PHT`), real-time Space/Room/Table Availability across outlets, and the read-only Centralized Calendar.
 - **Immutability, Upfront Payment Locks & Space Availability**
   - **Zero Transaction Editing:** All transaction edit buttons, edit modals, edit requests, and edit locks are removed across every interface; **Paid transactions are strictly immutable and cannot be voided** (voiding is restricted to `pending` transactions).
-  - **Upfront Timed Outlets (`Pickleball`, `Billiards`, `Table Tennis`):** Locked to `Full Payment`; cancelling initial Cash or QR Ph payment immediately voids the transaction (`voidCancelledInitialPayment`).
-  - **Real-Time Occupancy Engine:** Tracks available vs. occupied units for Pickleball courts, Billiards tables, Table Tennis tables, KTV rooms, and Hostel rooms (using explicit `checkInTime`/`checkOutTime`). Occupied units are automatically excluded from creation dropdowns (`SpaceAvailabilityBoard.tsx` + `OutletTransactionForm.tsx`).
+  - **Upfront Timed Outlets (`Pickleball`, `Billiards`, `Table Tennis`):** Locked to `Full Payment`; cancelling initial Cash or QR Ph payment immediately voids the transaction (`voidCancelledInitialPayment`). Borrow entries render `—` in Timer columns with zero timer/action controls.
+  - **Time-Window Occupancy Engine:** Evaluates both live `nowMs` occupancy and `[startMs, endMs)` reservation slot overlap for Pickleball courts, Billiards tables, Table Tennis tables, KTV rooms, and Hostel rooms (`SpaceAvailabilityBoard.tsx` + `OutletTransactionForm.tsx`).
 - **Reworked Events & Location Rentals Contract System**
   - Captures 11 structured contract fields (`Contact Person`, `Pax`, `Mobile Number`, regex-validated `Email Address`, `Event Title`, `Time Range`, `Specific Time Start`, `Event Date`, `Venue`, `Category`, and `F&B Items` text box), generates a downloadable **Event Contract PDF** (`jsPDF`), and saves a `₱0.00` booking record synced to `events_transactions`, Master Ledger, and Centralized Calendar.
-- **Borrow Money & Cash Deposit Validation**
-  - Accountant can record cash withdrawals per outlet (`Borrow Money`) synced in real time as red `-₱` entries in Master Ledger and reimbursable in one click (`Reimburse`) from either Master Ledger or Borrow Money.
-  - **Cash Deposit Validation** features outlet selector cards + All Outlets filter, date filter, multi-attribute search, `Fixed Total (-₱X.XX borrowed)` breakdown, AI slip OCR extraction pre-filling an editable `Reconciled Slip Amount`, live variance comparison (`balanced`, `+ ₱X.XX`, `- ₱X.XX`), and persisted deposit slip logs audited by Super-Admin.
+- **Treasury Cash Lifecycle (`Cash Confirm` -> `cash_on_hand` -> `Deposit` -> `Borrow Money`)**
+  - `cash_on_hand` aggregates only `confirmed` cash entries minus active un-reimbursed borrows; marking cash as `Deposited` permanently excludes it from `cash_on_hand`. Borrowing above an outlet's available `cash_on_hand` is blocked with inline validation.
 
 ---
 

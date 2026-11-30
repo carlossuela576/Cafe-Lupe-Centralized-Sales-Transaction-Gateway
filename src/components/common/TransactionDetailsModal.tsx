@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { EventsTransaction, MasterTransaction } from '../../types';
 import { store } from '../../db/store';
 import { StatusChip } from './StatusChip';
-import { formatTimerEndManila } from '../../utils/timeFormat';
+import { formatDateTimeManila, formatTimerEndManila } from '../../utils/timeFormat';
 import { downloadEventContractPdf } from '../../utils/pdfReport';
 import { Timer, CalendarClock, FileDown } from 'lucide-react';
 
@@ -102,21 +102,26 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
         </div>
 
         {/* Date & Time Banner */}
-        <div className="px-4 py-2.5 rounded-xl bg-[#F7F7F7] border border-gray-200/80 flex items-center justify-between text-xs">
-          <span className="text-gray-500 flex items-center gap-1.5 font-semibold">
-            <CalendarClock className="w-3.5 h-3.5 text-gray-500" />
-            Date &amp; Time
-          </span>
-          <span className="font-mono font-bold text-[#1A1A1A] tabular-nums">
-            {new Date(transaction.transactionDateTime).toLocaleString('en-PH', {
-              month: 'short',
-              day: 'numeric',
-              year: 'numeric',
-              hour: 'numeric',
-              minute: '2-digit',
-              second: '2-digit',
-            })}
-          </span>
+        <div className="px-4 py-2.5 rounded-xl bg-[#F7F7F7] border border-gray-200/80 space-y-1.5 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-gray-500 flex items-center gap-1.5 font-semibold">
+              <CalendarClock className="w-3.5 h-3.5 text-gray-500" />
+              Recorded At
+            </span>
+            <span className="font-mono font-bold text-[#1A1A1A] tabular-nums">
+              {formatDateTimeManila(transaction.transactionDateTime)}
+            </span>
+          </div>
+          {transaction.scheduledAt &&
+            (transaction.isReservation ||
+              transaction.scheduledAt !== transaction.transactionDateTime) && (
+              <div className="flex items-center justify-between pt-1.5 border-t border-gray-200/70">
+                <span className="text-amber-800 font-bold">Scheduled Start</span>
+                <span className="font-mono font-bold text-[#1A1A1A] tabular-nums">
+                  {formatDateTimeManila(transaction.scheduledAt)}
+                </span>
+              </div>
+            )}
         </div>
 
         {/* Live / Stopped Timer Readout + Philippine Time TimerEndDisplay */}

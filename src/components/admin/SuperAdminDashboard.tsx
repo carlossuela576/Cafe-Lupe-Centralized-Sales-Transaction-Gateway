@@ -663,10 +663,10 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
-                Outlets &amp; services
+                Outlets &amp; Services
               </h1>
               <p className="text-xs text-gray-500 mt-0.5">
-                Dynamically add outlets and preset services across Cafe Lupe
+                Manage Cafe Lupe outlets and configure default service presets
               </p>
             </div>
             <button
@@ -675,42 +675,54 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 setNewOutletTemplate('generic');
                 setShowAddOutlet(true);
               }}
-              className="px-4 py-2.5 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] text-xs font-bold cursor-pointer min-h-[42px] self-start sm:self-auto"
+              className="px-4 py-2.5 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
             >
-              Add outlet
+              <Plus className="w-4 h-4" />
+              Add Outlet
             </button>
           </div>
 
-          <div className="bg-white rounded-2xl border border-gray-200/90 overflow-hidden">
-            <div className="px-6 py-4 border-b border-gray-100 text-sm font-bold text-[#1A1A1A]">
-              All outlets ({outlets.length})
-            </div>
-            <div className="divide-y divide-gray-100">
-              {outlets.map((o) => {
-                const serviceCount = store.getServices(o.id).length;
-                return (
-                  <div
-                    key={o.id}
-                    className="px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="font-bold text-[#1A1A1A] min-w-[220px]">{o.name}</div>
-                    <div className="text-gray-500">{serviceCount} preset services</div>
-                    <div className="flex items-center gap-2.5">
-                      <span className="px-2.5 py-0.5 rounded-full bg-[#FFE27A] text-[#1A1A1A] font-bold text-[11px]">
-                        Active
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {outlets.map((o) => {
+              const outletServices = store.getServices(o.id);
+              const outletTxCount = transactions.filter(
+                (t) => t.outletSlug === o.slug && !t.isBorrowEntry
+              ).length;
+              return (
+                <div
+                  key={o.id}
+                  className="bg-white rounded-2xl p-5 border border-gray-200/90 flex flex-col justify-between gap-4"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-extrabold text-[#1A1A1A]">{o.name}</h3>
+                        <span className="inline-block mt-1 px-2 py-0.5 rounded-full bg-[#FFE27A] text-[#1A1A1A] text-[10px] font-bold uppercase">
+                          {o.category}
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-bold text-gray-400 tabular-nums">
+                        {outletTxCount} tx
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setServiceModalOutlet(o)}
-                        className="px-3 py-1.5 rounded-xl bg-white border border-gray-300 text-[#1A1A1A] font-semibold hover:bg-gray-50 cursor-pointer"
-                      >
-                        Manage services
-                      </button>
                     </div>
+                    <p className="text-xs text-gray-500 mt-2.5 leading-relaxed">{o.description}</p>
                   </div>
-                );
-              })}
-            </div>
+
+                  <div className="pt-3 border-t border-gray-100 flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-gray-500">
+                      {outletServices.length} active presets
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setServiceModalOutlet(o)}
+                      className="px-3 py-1.5 rounded-xl bg-[#F7F7F7] hover:bg-[#FFE27A] text-[#1A1A1A] font-bold text-xs cursor-pointer transition-colors"
+                    >
+                      Manage Services
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

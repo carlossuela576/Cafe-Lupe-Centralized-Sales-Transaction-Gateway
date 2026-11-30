@@ -75,7 +75,7 @@ export function downloadFinancialPdfReport(payload: FinancialReportPayload): voi
   doc.setTextColor(26, 26, 26);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(18);
-  doc.text('Cafe Lupe Financial Analysis Report', margin + 16, y + 28);
+  doc.text('Cafe Lupe Revenue Analysis Report', margin + 16, y + 28);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);

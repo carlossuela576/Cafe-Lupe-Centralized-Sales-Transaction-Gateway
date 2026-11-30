@@ -963,7 +963,7 @@ export const FinancialAnalysisView: React.FC<{
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
-            Financial analysis dashboard
+            Revenue Analysis Dashboard
           </h1>
           <p className="text-xs text-gray-500 mt-0.5">
             Historical outlet analytics, AI executive briefing, and PDF report export

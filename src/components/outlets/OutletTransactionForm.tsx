@@ -23,15 +23,32 @@ import {
 } from '../../db/store';
 import { isValidEmail } from '../../utils/OTPAlgo';
 import { downloadEventContractPdf } from '../../utils/pdfReport';
-import { formatTimerEndManila, getManilaTodayDateString } from '../../utils/timeFormat';
-import { AlertTriangle, Clock, Check, FileDown } from 'lucide-react';
+import {
+  formatDateTimeManila,
+  formatTimerEndManila,
+  getManilaNowTimeString,
+  getManilaTodayDateString,
+  manilaDateTimeToIso,
+} from '../../utils/timeFormat';
+import { AlertTriangle, Calendar, Clock, Check, FileDown } from 'lucide-react';
 
 interface OutletTransactionFormProps {
   outlet: Outlet;
   user: User;
+  initialDate?: string;
+  initialTime?: string;
   onSuccess: (newTxId: string, channel: PaymentChannel, arrangement: PaymentArrangement) => void;
   onCancel: () => void;
 }
+
+const SCHEDULE_PICKER_OUTLETS = new Set([
+  'pickleball',
+  'pool',
+  'ktv',
+  'billiards',
+  'tabletennis',
+  'parking',
+]);
 
 const OUTLET_FORM_SUBTITLES: Record<string, string> = {
   pickleball: 'Hourly court rental (₱150/pax/hr) · Upfront Full Payment required',
@@ -187,38 +204,23 @@ function computeGymPricing(params: {
 export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
   outlet,
   user,
+  initialDate,
+  initialTime,
   onSuccess,
   onCancel,
 }) => {
   const isTimedOutlet = TIMED_OUTLET_SLUGS.includes(outlet.slug);
   const isUpfrontLocked = isUpfrontTimedOutlet(outlet.slug);
   const isSpaceManaged = SPACE_MANAGED_OUTLETS.includes(outlet.slug);
+  const hasSchedulePicker = SCHEDULE_PICKER_OUTLETS.has(outlet.slug);
   const canPayLater = user.role === 'reservations' && !isUpfrontLocked && outlet.slug !== 'events';
 
-  const [spaceOccupancy, setSpaceOccupancy] = useState<SpaceUnitStatus[]>(() =>
-    store.getSpaceOccupancy(outlet.slug)
+  const todayManila = getManilaTodayDateString();
+  const [scheduleDate, setScheduleDate] = useState<string>(() => initialDate || todayManila);
+  const [scheduleTime, setScheduleTime] = useState<string>(
+    () => initialTime || getManilaNowTimeString()
   );
-
-  useEffect(() => {
-    const refresh = () => setSpaceOccupancy(store.getSpaceOccupancy(outlet.slug));
-    refresh();
-    const unsub = store.subscribe(refresh);
-    const interval = window.setInterval(refresh, 5000);
-    return () => {
-      unsub();
-      window.clearInterval(interval);
-    };
-  }, [outlet.slug]);
-
-  const availableUnits = useMemo(
-    () => spaceOccupancy.filter((u) => u.status === 'available').map((u) => u.unitName),
-    [spaceOccupancy]
-  );
-  const occupiedUnits = useMemo(
-    () => spaceOccupancy.filter((u) => u.status === 'occupied'),
-    [spaceOccupancy]
-  );
-  const allUnitsOccupied = isSpaceManaged && availableUnits.length === 0;
+  const [timerMinutes, setTimerMinutes] = useState<number>(outlet.slug === 'ktv' ? 180 : 60);
 
   const [customerName, setCustomerName] = useState('');
   const [discountApplied, setDiscountApplied] = useState<boolean>(false);
@@ -227,8 +229,6 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
   const [paymentChannel, setPaymentChannel] = useState<PaymentChannel>('QRPh');
   const [cashReceivedBy, setCashReceivedBy] = useState<string>(user.name.split(' (')[0]);
   const [formError, setFormError] = useState<string | null>(null);
-
-  const [timerMinutes, setTimerMinutes] = useState<number>(outlet.slug === 'ktv' ? 180 : 60);
 
   // 1. Billiards
   const [billiardsPlace, setBilliardsPlace] = useState<BilliardsPlace>(
@@ -279,16 +279,21 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
   const [visitDay, setVisitDay] = useState<string>('Wednesday');
 
   // 7. Hostel (with checkInTime / checkOutTime)
-  const todayManila = getManilaTodayDateString();
+  const defaultHostelCheckIn = initialDate || todayManila;
+  const defaultHostelCheckOut = useMemo(() => {
+    const baseMs = new Date(`${defaultHostelCheckIn}T12:00:00+08:00`).getTime();
+    return Number.isNaN(baseMs)
+      ? new Date(Date.now() + 86400_000).toISOString().split('T')[0]
+      : getManilaTodayDateString(new Date(baseMs + 86400_000));
+  }, [defaultHostelCheckIn]);
+
   const [roomType, setRoomType] = useState<HostelRoomType>(
     () => (store.getAvailableUnits('hostel')[0] as HostelRoomType) || '2 Single Bed'
   );
   const [bookingSource, setBookingSource] = useState<'Walk-in' | 'Agoda' | 'Traveloka'>('Walk-in');
-  const [checkIn, setCheckIn] = useState<string>(todayManila);
-  const [checkInTime, setCheckInTime] = useState<string>('14:00');
-  const [checkOut, setCheckOut] = useState<string>(
-    new Date(Date.now() + 86400_000).toISOString().split('T')[0]
-  );
+  const [checkIn, setCheckIn] = useState<string>(defaultHostelCheckIn);
+  const [checkInTime, setCheckInTime] = useState<string>(() => initialTime || '14:00');
+  const [checkOut, setCheckOut] = useState<string>(defaultHostelCheckOut);
   const [checkOutTime, setCheckOutTime] = useState<string>('12:00');
   const [amenities, setAmenities] = useState<string>('Swimming pool');
 
@@ -298,10 +303,10 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
   const [mobileNumber, setMobileNumber] = useState<string>('');
   const [emailAddress, setEmailAddress] = useState<string>('');
   const [eventTitle, setEventTitle] = useState<string>('');
-  const [timeRangeStart, setTimeRangeStart] = useState<string>('18:00');
+  const [timeRangeStart, setTimeRangeStart] = useState<string>(() => initialTime || '18:00');
   const [timeRangeEnd, setTimeRangeEnd] = useState<string>('22:00');
-  const [specificTimeStart, setSpecificTimeStart] = useState<string>('18:00');
-  const [eventDate, setEventDate] = useState<string>(todayManila);
+  const [specificTimeStart, setSpecificTimeStart] = useState<string>(() => initialTime || '18:00');
+  const [eventDate, setEventDate] = useState<string>(() => initialDate || todayManila);
   const [eventVenue, setEventVenue] = useState<EventsVenueChoice>('Dine-in Area');
   const [eventCategory, setEventCategory] = useState<string>('Private Function');
   const [fnbItemsRaw, setFnbItemsRaw] = useState<string>(
@@ -310,7 +315,7 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
 
   // 9. Gym
   const [age, setAge] = useState<number>(24);
-  const [membershipStart, setMembershipStart] = useState<string>(todayManila);
+  const [membershipStart, setMembershipStart] = useState<string>(() => initialDate || todayManila);
   const [gymCategory, setGymCategory] = useState<GymServiceCategory>('Per-Session Training');
   const [gymMonthlyOption, setGymMonthlyOption] = useState<GymMonthlyOption>('Monthly Unlimited');
   const [gymSessionProgram, setGymSessionProgram] = useState<GymSessionProgram>('Boxing');
@@ -318,6 +323,79 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
 
   // Custom generic outlet amount
   const [customAmount, setCustomAmount] = useState<number>(500);
+
+  // Schedule calculation (> submitNow + 5 minutes = future scheduled reservation)
+  const scheduledIso = useMemo(() => {
+    if (outlet.slug === 'hostel') {
+      return manilaDateTimeToIso(checkIn, checkInTime || '14:00');
+    }
+    if (outlet.slug === 'events') {
+      return manilaDateTimeToIso(eventDate, specificTimeStart || timeRangeStart || '10:00');
+    }
+    return manilaDateTimeToIso(scheduleDate, scheduleTime);
+  }, [outlet.slug, checkIn, checkInTime, eventDate, specificTimeStart, timeRangeStart, scheduleDate, scheduleTime]);
+
+  const isFutureSchedule = useMemo(
+    () => new Date(scheduledIso).getTime() > Date.now() + 5 * 60_000,
+    [scheduledIso]
+  );
+
+  // Time-window space occupancy evaluation
+  const [spaceOccupancy, setSpaceOccupancy] = useState<SpaceUnitStatus[]>(() =>
+    store.getSpaceOccupancy(outlet.slug)
+  );
+
+  useEffect(() => {
+    const refresh = () => {
+      if (!isSpaceManaged) {
+        setSpaceOccupancy([]);
+        return;
+      }
+      if (outlet.slug === 'hostel') {
+        const wStart = new Date(manilaDateTimeToIso(checkIn, checkInTime || '14:00')).getTime();
+        const rawEnd = new Date(manilaDateTimeToIso(checkOut, checkOutTime || '12:00')).getTime();
+        const wEnd = rawEnd > wStart ? rawEnd : wStart + 22 * 60 * 60_000;
+        setSpaceOccupancy(store.getSpaceOccupancyForWindow('hostel', wStart, wEnd));
+        return;
+      }
+      const wStart = new Date(scheduledIso).getTime();
+      const durationMs = (isTimedOutlet ? Math.max(1, timerMinutes) : 60) * 60_000;
+      if (wStart > Date.now() + 5 * 60_000) {
+        setSpaceOccupancy(
+          store.getSpaceOccupancyForWindow(outlet.slug, wStart, wStart + durationMs)
+        );
+      } else {
+        setSpaceOccupancy(store.getSpaceOccupancy(outlet.slug));
+      }
+    };
+    refresh();
+    const unsub = store.subscribe(refresh);
+    const interval = window.setInterval(refresh, 5000);
+    return () => {
+      unsub();
+      window.clearInterval(interval);
+    };
+  }, [
+    outlet.slug,
+    isSpaceManaged,
+    isTimedOutlet,
+    scheduledIso,
+    timerMinutes,
+    checkIn,
+    checkInTime,
+    checkOut,
+    checkOutTime,
+  ]);
+
+  const availableUnits = useMemo(
+    () => spaceOccupancy.filter((u) => u.status === 'available').map((u) => u.unitName),
+    [spaceOccupancy]
+  );
+  const occupiedUnits = useMemo(
+    () => spaceOccupancy.filter((u) => u.status === 'occupied'),
+    [spaceOccupancy]
+  );
+  const allUnitsOccupied = isSpaceManaged && availableUnits.length === 0;
 
   // Sync selected space unit if live availability changes
   useEffect(() => {
@@ -744,6 +822,11 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
       deferCashSettlement,
       hourlyRate: computed.hourlyRate,
       timerDurationMinutes: isTimedOutlet ? Math.max(1, timerMinutes) : null,
+      scheduledAt: hasSchedulePicker
+        ? scheduledIso
+        : outlet.slug === 'gym'
+        ? manilaDateTimeToIso(membershipStart, initialTime || getManilaNowTimeString())
+        : undefined,
       childTableData: childData,
     });
 
@@ -775,15 +858,20 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
         <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-900 text-xs font-semibold flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" />
           <div>
-            All {outlet.name} units are currently occupied. Finish or stop an active timer/stay
-            before creating a new booking.
+            {isFutureSchedule
+              ? `All ${outlet.name} units are already reserved during this selected schedule window. Pick another date or start time.`
+              : `All ${outlet.name} units are currently occupied. Finish an active timer/stay or choose a future date & time slot.`}
           </div>
         </div>
       )}
 
       {isSpaceManaged && occupiedUnits.length > 0 && !allUnitsOccupied && (
         <div className="p-3.5 rounded-xl bg-[#FFE27A]/45 border border-[#1A1A1A]/15 text-xs text-[#1A1A1A] flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="font-bold">Currently occupied (filtered from selector):</span>
+          <span className="font-bold">
+            {isFutureSchedule
+              ? 'Reserved during selected slot (filtered from selector):'
+              : 'Currently occupied (filtered from selector):'}
+          </span>
           {occupiedUnits.map((u) => (
             <span key={u.unitName} className="font-mono text-[11px] text-[#1A1A1A]/85">
               {u.unitName} ({u.occupiedBy || 'Guest'}
@@ -999,6 +1087,55 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
             </div>
           ) : (
             <>
+              {/* Revision 005: Date & Time Schedule Picker for Pickleball, Pool, KTV, Billiards, Table Tennis, Parking */}
+              {hasSchedulePicker && (
+                <div className="p-4 rounded-xl bg-[#FAF8F2] border border-gray-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#1A1A1A]">
+                      <Calendar className="w-3.5 h-3.5 text-[#1A1A1A]" />
+                      <span>Schedule Date &amp; Time (Philippine Time)</span>
+                    </div>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                        isFutureSchedule
+                          ? 'bg-[#FFE27A] text-[#1A1A1A]'
+                          : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      {isFutureSchedule
+                        ? 'Future Reservation · Syncs to Calendar'
+                        : 'Today / Immediate · Starts Now'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                        Booking date *
+                      </label>
+                      <input
+                        type="date"
+                        value={scheduleDate}
+                        onChange={(e) => setScheduleDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 bg-white text-xs font-bold text-[#1A1A1A] outline-none focus:border-[#1A1A1A]"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                        Start time (PHT) *
+                      </label>
+                      <input
+                        type="time"
+                        value={scheduleTime}
+                        onChange={(e) => setScheduleTime(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 bg-white text-xs font-bold text-[#1A1A1A] outline-none focus:border-[#1A1A1A]"
+                        required
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Row 1: Customer Name or Plate Number + Primary Space/Option Field */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {outlet.slug === 'parking' ? (
@@ -2025,7 +2162,16 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
               <div className="flex items-center justify-between">
                 <span className="text-gray-600">Session timer</span>
                 <span className="font-mono font-bold text-[#1A1A1A] tabular-nums">
-                  {timerMinutes} mins
+                  {timerMinutes} mins {isFutureSchedule ? '(scheduled)' : '(live)'}
+                </span>
+              </div>
+            )}
+
+            {(hasSchedulePicker || outlet.slug === 'hostel' || outlet.slug === 'events') && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-gray-600">Scheduled start</span>
+                <span className="font-mono text-[11px] font-bold text-[#1A1A1A] text-right tabular-nums">
+                  {formatDateTimeManila(scheduledIso)}
                 </span>
               </div>
             )}
@@ -2067,8 +2213,10 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
             {outlet.slug === 'events'
               ? 'Contract details persist in events_transactions and appear on the Centralized Calendar.'
               : isTimedOutlet
-              ? 'Session countdown timer starts immediately upon confirmation.'
-              : 'QR Ph generates a scannable slip; Cash logs receiver for audit.'}
+              ? isFutureSchedule
+                ? 'Scheduled on Centralized Calendar; session timer activates at booking start time.'
+                : 'Session countdown timer starts immediately and syncs to Centralized Calendar.'
+              : 'Syncs to transaction ledger and Centralized Calendar; QR Ph generates a scannable slip.'}
           </p>
         </div>
       </form>

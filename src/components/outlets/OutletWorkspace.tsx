@@ -158,10 +158,12 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
 
   const expiredTimedTxs = transactions.filter(
     (t) =>
+      !t.isBorrowEntry &&
       t.timerEndsAt &&
       !t.timerStoppedAt &&
       !t.timerAcknowledged &&
       t.transactionStatus !== 'void' &&
+      (!t.timerStartedAt || new Date(t.timerStartedAt).getTime() <= nowMs) &&
       new Date(t.timerEndsAt).getTime() <= nowMs
   );
 
@@ -451,18 +453,23 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
             ) : (
               rows.map((tx) => {
                 const isSelected = selectedTxId === tx.transactionID;
+                const isBorrow = Boolean(tx.isBorrowEntry);
+                const timerStartMs = tx.timerStartedAt ? new Date(tx.timerStartedAt).getTime() : null;
+                const isScheduledFuture = Boolean(!isBorrow && timerStartMs && timerStartMs > nowMs);
                 const timerInfo = formatRemainingCountdown(tx.timerEndsAt, nowMs);
                 const hasBalance =
+                  !isBorrow &&
                   (tx.balanceDue > 0 || tx.transactionStatus === 'pending') &&
                   !(tx.outletSlug === 'events' && tx.totalAmount === 0);
                 const canStopTimer =
+                  !isBorrow &&
                   isTimedOutlet &&
                   Boolean(tx.timerEndsAt) &&
+                  !isScheduledFuture &&
                   !tx.timerStoppedAt &&
                   !timerInfo.isExpired &&
                   tx.transactionStatus !== 'void';
-                const canVoidPending = tx.transactionStatus === 'pending' && !tx.isBorrowEntry;
-                const isBorrow = Boolean(tx.isBorrowEntry);
+                const canVoidPending = tx.transactionStatus === 'pending' && !isBorrow;
 
                 return (
                   <tr
@@ -496,11 +503,23 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                     </td>
                     {isTimedOutlet && (
                       <td className="py-3.5 px-4 whitespace-nowrap font-mono tabular-nums">
-                        {tx.timerStoppedAt ? (
+                        {isBorrow ? (
+                          <span className="text-gray-400">—</span>
+                        ) : tx.timerStoppedAt ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-gray-100 text-gray-700">
                             <Square className="w-2.5 h-2.5 fill-current" />
                             Stopped
                           </span>
+                        ) : isScheduledFuture ? (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-800">
+                              <Timer className="w-3 h-3" />
+                              Scheduled
+                            </span>
+                            <div className="text-[10px] text-gray-500 font-sans">
+                              {formatTimerEndManila(tx.timerEndsAt)}
+                            </div>
+                          </div>
                         ) : tx.timerEndsAt ? (
                           <div className="space-y-0.5">
                             <span
@@ -581,7 +600,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                           </button>
                         )}
 
-                        {isTimedOutlet && tx.transactionStatus !== 'void' && (
+                        {!isBorrow && isTimedOutlet && tx.transactionStatus !== 'void' && (
                           <button
                             type="button"
                             onClick={() => handleOpenExtend(tx)}
@@ -639,18 +658,23 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
           <div className="py-8 text-center text-xs text-gray-400">No transactions found.</div>
         ) : (
           rows.map((tx) => {
+            const isBorrow = Boolean(tx.isBorrowEntry);
+            const timerStartMs = tx.timerStartedAt ? new Date(tx.timerStartedAt).getTime() : null;
+            const isScheduledFuture = Boolean(!isBorrow && timerStartMs && timerStartMs > nowMs);
             const timerInfo = formatRemainingCountdown(tx.timerEndsAt, nowMs);
             const hasBalance =
+              !isBorrow &&
               (tx.balanceDue > 0 || tx.transactionStatus === 'pending') &&
               !(tx.outletSlug === 'events' && tx.totalAmount === 0);
             const canStopTimer =
+              !isBorrow &&
               isTimedOutlet &&
               Boolean(tx.timerEndsAt) &&
+              !isScheduledFuture &&
               !tx.timerStoppedAt &&
               !timerInfo.isExpired &&
               tx.transactionStatus !== 'void';
-            const canVoidPending = tx.transactionStatus === 'pending' && !tx.isBorrowEntry;
-            const isBorrow = Boolean(tx.isBorrowEntry);
+            const canVoidPending = tx.transactionStatus === 'pending' && !isBorrow;
 
             return (
               <div
@@ -667,12 +691,20 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                       {tx.customerName}
                     </div>
                     <div className="text-xs text-gray-500 truncate mt-0.5">{tx.outletService}</div>
-                    {isTimedOutlet && (tx.timerStoppedAt || tx.timerEndsAt) && (
+                    {isTimedOutlet && !isBorrow && (tx.timerStoppedAt || tx.timerEndsAt) && (
                       <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FFE27A]/50 text-[#1A1A1A] font-mono text-[11px] font-bold">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono text-[11px] font-bold ${
+                            isScheduledFuture
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-[#FFE27A]/50 text-[#1A1A1A]'
+                          }`}
+                        >
                           <Timer className="w-3 h-3" />
                           {tx.timerStoppedAt
                             ? 'Stopped'
+                            : isScheduledFuture
+                            ? 'Scheduled'
                             : timerInfo.isExpired
                             ? 'Expired'
                             : timerInfo.label}
@@ -731,7 +763,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
                       Stop
                     </button>
                   )}
-                  {isTimedOutlet && tx.transactionStatus !== 'void' && (
+                  {!isBorrow && isTimedOutlet && tx.transactionStatus !== 'void' && (
                     <button
                       type="button"
                       onClick={() => handleOpenExtend(tx)}

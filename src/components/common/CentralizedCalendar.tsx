@@ -13,16 +13,36 @@ import '@fullcalendar/react/skeleton.css';
 import '@fullcalendar/react/themes/breezy/theme.css';
 import '@fullcalendar/react/themes/breezy/palettes/amber.css';
 import {
-  CalendarEventCategory,
   CalendarEventRecord,
   MasterTransaction,
   Outlet,
   OutletSlug,
+  PaymentArrangement,
+  PaymentChannel,
   User,
 } from '../../types';
-import { store } from '../../db/store';
+import { isUpfrontTimedOutlet, store } from '../../db/store';
 import { TransactionDetailsModal } from './TransactionDetailsModal';
-import { Calendar as CalendarIcon, ChevronDown, Plus, RotateCcw, Trash2, X, Ban } from 'lucide-react';
+import { OutletTransactionForm } from '../outlets/OutletTransactionForm';
+import { QrPhModal } from './QrPhModal';
+import { InitialDownPaymentCashModal } from './PaymentWorkflowModals';
+import {
+  formatDateTimeManila,
+  getManilaDateKeyFromIso,
+  getManilaNowTimeString,
+  getManilaTimeHHmmFromIso,
+  getManilaTodayDateString,
+} from '../../utils/timeFormat';
+import {
+  ArrowRight,
+  Ban,
+  Building2,
+  Calendar as CalendarIcon,
+  ChevronDown,
+  Plus,
+  RotateCcw,
+  X,
+} from 'lucide-react';
 
 interface CentralizedCalendarProps {
   currentUser: User;
@@ -56,11 +76,6 @@ function getShortOutletTag(outletName: string, slug: string): string {
   return outletName.split(' ')[0] || slug;
 }
 
-function toLocalDateInput(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
 export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
   currentUser,
   currentOutlet = null,
@@ -74,24 +89,35 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
   );
   const [outlets, setOutlets] = useState<Outlet[]>(() => store.getOutlets());
 
-  // Inspection modals
+  // Notice banner inside calendar card
+  const [calendarNotice, setCalendarNotice] = useState<{
+    type: 'info' | 'warn';
+    text: string;
+  } | null>(null);
+
+  // Inspection & Action modals
   const [selectedTx, setSelectedTx] = useState<MasterTransaction | null>(null);
   const [selectedBooking, setSelectedBooking] = useState<CalendarEventRecord | null>(null);
+  const [cancelConfirmBooking, setCancelConfirmBooking] = useState<CalendarEventRecord | null>(null);
+  const [rebookTarget, setRebookTarget] = useState<CalendarEventRecord | null>(null);
+  const [rebookDate, setRebookDate] = useState<string>(getManilaTodayDateString());
+  const [rebookTime, setRebookTime] = useState<string>('14:00');
+  const [rebookError, setRebookError] = useState<string | null>(null);
 
-  // Add / Re-book schedule modal
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [newOutletSlug, setNewOutletSlug] = useState<OutletSlug>(
-    currentOutlet?.slug || 'pickleball'
-  );
-  const [newTitle, setNewTitle] = useState('');
-  const [newCustomer, setNewCustomer] = useState('');
-  const [newCategory, setNewCategory] = useState<CalendarEventCategory>('Booking');
-  const [newDate, setNewDate] = useState(() => toLocalDateInput(new Date()));
-  const [newEndDate, setNewEndDate] = useState('');
-  const [newStartTime, setNewStartTime] = useState('14:00');
-  const [newEndTime, setNewEndTime] = useState('16:00');
-  const [newAllDay, setNewAllDay] = useState(false);
-  const [newNotes, setNewNotes] = useState('');
+  // Step 1: Outlet Picker -> Step 2: Create Transaction Form + Settlement Modals
+  const [showOutletPicker, setShowOutletPicker] = useState(false);
+  const [pickedDate, setPickedDate] = useState<string>(() => getManilaTodayDateString());
+  const [pickedTime, setPickedTime] = useState<string>(() => getManilaNowTimeString());
+  const [bookingOutlet, setBookingOutlet] = useState<Outlet | null>(null);
+  const [qrModalTx, setQrModalTx] = useState<MasterTransaction | null>(null);
+  const [initialCashDownTx, setInitialCashDownTx] = useState<MasterTransaction | null>(null);
+
+  const showNotice = (type: 'info' | 'warn', text: string) => {
+    setCalendarNotice({ type, text });
+    window.setTimeout(() => {
+      setCalendarNotice((prev) => (prev?.text === text ? null : prev));
+    }, 5500);
+  };
 
   useEffect(() => {
     const refresh = () => {
@@ -104,51 +130,58 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
     return () => unsub();
   }, []);
 
-  useEffect(() => {
-    if (currentOutlet?.slug) {
-      setNewOutletSlug(currentOutlet.slug);
-    }
-  }, [currentOutlet?.slug]);
-
-  // Filter outlets list so 'reservations' never appears as an outlet filter option (Rev 004)
+  // Filter outlets for Calendar view dropdown
   const filterableOutlets = useMemo(
     () => outlets.filter((o) => (o.slug as string) !== 'reservations'),
     [outlets]
   );
 
+  // Revision 005: Outlet picker shows all bookable outlets excluding F&B POS
+  const bookableOutlets = useMemo(
+    () =>
+      outlets.filter(
+        (o) => o.isActive && o.slug !== 'fnb' && (o.slug as string) !== 'reservations'
+      ),
+    [outlets]
+  );
+
   const calendarEvents: EventInput[] = useMemo(() => {
     const items: EventInput[] = [];
+    const linkedTxIds = new Set(
+      customEvents.filter((ce) => ce.linkedTransactionId).map((ce) => ce.linkedTransactionId!)
+    );
 
-    // 1. Sync non-void, non-borrow outlet transactions
+    // 1. Sync non-void, non-borrow outlet transactions without an active linked calendar record
     for (const tx of transactions) {
       if (tx.transactionStatus === 'void' || tx.isBorrowEntry) continue;
+      if (linkedTxIds.has(tx.transactionID)) continue;
       if (outletFilter !== 'all' && tx.outletSlug !== outletFilter) continue;
 
       const palette = getOutletPalette(tx.outletSlug);
       const child = store.getOutletChildData(tx.outletRefTable, tx.outletRefId);
       const tag = getShortOutletTag(tx.outletName, tx.outletSlug);
+      const nowMs = Date.now();
+      const timerStartMs = tx.timerStartedAt ? new Date(tx.timerStartedAt).getTime() : 0;
       const isOngoingTimer =
         Boolean(tx.timerEndsAt) &&
         !tx.timerStoppedAt &&
-        new Date(tx.timerEndsAt!).getTime() > Date.now();
+        timerStartMs <= nowMs &&
+        new Date(tx.timerEndsAt!).getTime() > nowMs;
       const statusBadge = isOngoingTimer
         ? 'Live'
         : tx.transactionStatus === 'pending'
         ? 'Pending'
         : 'Paid';
 
-      let start = tx.transactionDateTime;
+      let start = tx.scheduledAt || tx.transactionDateTime;
       let end: string | undefined;
       let allDay = false;
 
       if (tx.outletSlug === 'hostel' && child?.checkIn) {
-        start = `${child.checkIn}T${child.checkInTime || '14:00'}:00`;
-        end = child.checkOut ? `${child.checkOut}T${child.checkOutTime || '12:00'}:00` : undefined;
+        start = `${child.checkIn}T${child.checkInTime || '14:00'}:00+08:00`;
+        end = child.checkOut ? `${child.checkOut}T${child.checkOutTime || '12:00'}:00+08:00` : undefined;
         allDay = false;
       } else if (tx.outletSlug === 'events' && child?.eventDate) {
-        // Skip duplicating if a linked calendar event already exists for this Events contract
-        const hasLinkedCal = customEvents.some((ce) => ce.linkedTransactionId === tx.transactionID);
-        if (hasLinkedCal) continue;
         start = child.eventDate;
         allDay = true;
       } else if (tx.outletSlug === 'gym' && child?.membershipStart) {
@@ -176,10 +209,15 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
       });
     }
 
-    // 2. Sync custom scheduled calendar bookings
+    // 2. Sync custom & reservation-linked calendar events
     for (const ev of customEvents) {
       if (ev.status === 'cancelled') continue;
       if (outletFilter !== 'all' && ev.outletSlug !== outletFilter) continue;
+
+      const linkedTx = ev.linkedTransactionId
+        ? transactions.find((t) => t.transactionID === ev.linkedTransactionId)
+        : undefined;
+      if (linkedTx && linkedTx.transactionStatus === 'void') continue;
 
       const palette = getOutletPalette(ev.outletSlug);
       const tag = getShortOutletTag(ev.outletName, ev.outletSlug);
@@ -194,7 +232,8 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
         borderColor: palette.border,
         textColor: palette.text,
         extendedProps: {
-          kind: 'booking',
+          kind: linkedTx ? 'transaction' : 'booking',
+          transaction: linkedTx,
           booking: ev,
         },
       });
@@ -203,25 +242,25 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
     return items;
   }, [transactions, customEvents, outletFilter]);
 
+  const openOutletPickerForSlot = (dateStr: string, timeStr: string) => {
+    if (readOnly) return;
+    setPickedDate(dateStr || getManilaTodayDateString());
+    setPickedTime(timeStr || getManilaNowTimeString());
+    setBookingOutlet(null);
+    setShowOutletPicker(true);
+  };
+
   const handleDateSelect = (selectInfo: DateSelectInfo) => {
     if (readOnly) {
       selectInfo.view.calendar.unselect();
       return;
     }
     const startDatePart = selectInfo.startStr.slice(0, 10);
-    setNewDate(startDatePart);
-    setNewEndDate(selectInfo.allDay && selectInfo.endStr ? selectInfo.endStr.slice(0, 10) : '');
-    setNewAllDay(selectInfo.allDay);
-    if (!selectInfo.allDay && selectInfo.startStr.includes('T')) {
-      setNewStartTime(selectInfo.startStr.slice(11, 16));
-      setNewEndTime(
-        selectInfo.endStr?.includes('T') ? selectInfo.endStr.slice(11, 16) : '16:00'
-      );
-    }
-    setNewTitle('');
-    setNewCustomer('');
-    setNewNotes('');
-    setShowAddModal(true);
+    const timePart =
+      !selectInfo.allDay && selectInfo.startStr.includes('T')
+        ? selectInfo.startStr.slice(11, 16)
+        : getManilaNowTimeString();
+    openOutletPickerForSlot(startDatePart, timePart);
     selectInfo.view.calendar.unselect();
   };
 
@@ -233,57 +272,89 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
     };
     if (props?.kind === 'transaction' && props.transaction) {
       setSelectedTx(props.transaction);
-    } else if (props?.kind === 'booking' && props.booking) {
+    } else if (props?.booking) {
       setSelectedBooking(props.booking);
     }
   };
 
-  const handleCreateSchedule = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (readOnly || !newTitle.trim() || !newCustomer.trim() || !newDate) return;
+  const handleTransactionCreatedFromCalendar = (
+    newTxId: string,
+    channel: PaymentChannel,
+    arrangement: PaymentArrangement
+  ) => {
+    const chosenOutlet = bookingOutlet;
+    setBookingOutlet(null);
+    const created = store.getTransactionById(newTxId);
+    if (!created) return;
 
-    const targetOutlet =
-      filterableOutlets.find((o) => o.slug === newOutletSlug) || filterableOutlets[0];
+    if (arrangement === 'Pay Later' || chosenOutlet?.slug === 'events') {
+      showNotice(
+        'info',
+        `${created.transactionID} (${created.outletName}) booked & synced to calendar.`
+      );
+      return;
+    }
 
-    const startIso = newAllDay ? newDate : `${newDate}T${newStartTime}:00`;
-    const endIso = newAllDay
-      ? newEndDate || null
-      : `${newDate}T${newEndTime || newStartTime}:00`;
-
-    store.addCalendarEvent({
-      outletSlug: targetOutlet.slug,
-      outletName: targetOutlet.name,
-      title: newTitle,
-      customerName: newCustomer,
-      category: newCategory,
-      start: startIso,
-      end: endIso,
-      allDay: newAllDay,
-      notes: newNotes,
-      createdBy: currentUser.name,
-    });
-
-    setShowAddModal(false);
-    setNewTitle('');
-    setNewCustomer('');
-    setNewNotes('');
+    if (channel === 'QRPh' && created.transactionStatus === 'pending') {
+      setQrModalTx(created);
+    } else if (
+      channel === 'Cash' &&
+      created.transactionStatus === 'pending' &&
+      created.amountPaid === 0 &&
+      (arrangement === 'Down Payment' || isUpfrontTimedOutlet(created.outletSlug))
+    ) {
+      setInitialCashDownTx(created);
+    } else {
+      showNotice(
+        'info',
+        `${created.transactionID} (${created.outletName}) recorded & synced to calendar.`
+      );
+    }
   };
 
-  const handleRebookFromSelected = (booking: CalendarEventRecord) => {
-    setNewOutletSlug(booking.outletSlug);
-    setNewTitle(booking.title);
-    setNewCustomer(booking.customerName);
-    setNewCategory(booking.category);
-    setNewDate(booking.start.slice(0, 10));
-    setNewEndDate(booking.allDay && booking.end ? booking.end.slice(0, 10) : '');
-    setNewAllDay(booking.allDay);
-    if (!booking.allDay && booking.start.includes('T')) {
-      setNewStartTime(booking.start.slice(11, 16));
-      setNewEndTime(booking.end?.includes('T') ? booking.end.slice(11, 16) : '16:00');
+  const handleConfirmCancelBooking = () => {
+    if (!cancelConfirmBooking) return;
+    const res = store.cancelUpcomingReservation({
+      calendarID: cancelConfirmBooking.calendarID,
+      transactionId: cancelConfirmBooking.linkedTransactionId || undefined,
+      actorName: currentUser.name,
+    });
+    if (res.success) {
+      showNotice('info', `Booking "${cancelConfirmBooking.title}" cancelled and removed from calendar.`);
+    } else {
+      showNotice('warn', res.error || 'Unable to cancel booking.');
     }
-    setNewNotes(booking.notes || '');
+    setCancelConfirmBooking(null);
     setSelectedBooking(null);
-    setShowAddModal(true);
+  };
+
+  const handleOpenRebook = (booking: CalendarEventRecord) => {
+    setRebookDate(getManilaDateKeyFromIso(booking.start) || booking.start.slice(0, 10));
+    setRebookTime(
+      booking.allDay ? '14:00' : getManilaTimeHHmmFromIso(booking.start) || '14:00'
+    );
+    setRebookError(null);
+    setSelectedBooking(null);
+    setRebookTarget(booking);
+  };
+
+  const handleSubmitRebook = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rebookTarget) return;
+    setRebookError(null);
+    const res = store.rebookReservation({
+      calendarID: rebookTarget.calendarID,
+      transactionId: rebookTarget.linkedTransactionId || undefined,
+      newDate: rebookDate,
+      newStartTime: rebookTime,
+      actorName: currentUser.name,
+    });
+    if (!res.success) {
+      setRebookError(res.error || 'Selected time slot is unavailable.');
+      return;
+    }
+    showNotice('info', `Booking "${rebookTarget.title}" re-booked cleanly.`);
+    setRebookTarget(null);
   };
 
   const activeFilterOutlet =
@@ -357,14 +428,9 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
           {!readOnly && (
             <button
               type="button"
-              onClick={() => {
-                setNewDate(toLocalDateInput(new Date()));
-                setNewEndDate('');
-                setNewTitle('');
-                setNewCustomer('');
-                setNewNotes('');
-                setShowAddModal(true);
-              }}
+              onClick={() =>
+                openOutletPickerForSlot(getManilaTodayDateString(), getManilaNowTimeString())
+              }
               className="px-3.5 py-2 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -373,6 +439,25 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
           )}
         </div>
       </div>
+
+      {calendarNotice && (
+        <div
+          className={`mx-4 sm:mx-6 mt-4 p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+            calendarNotice.type === 'warn'
+              ? 'bg-red-50 border-red-200 text-red-800'
+              : 'bg-[#FFE27A] border-[#1A1A1A]/15 text-[#1A1A1A]'
+          }`}
+        >
+          <span>{calendarNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setCalendarNotice(null)}
+            className="text-xs font-bold opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* FullCalendar Container */}
       <div className="p-4 sm:p-6 cafelupe-fc overflow-x-auto">
@@ -394,6 +479,7 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
             events={calendarEvents}
             selectable={!readOnly}
             selectMirror={!readOnly}
+            selectLongPressDelay={150}
             dayMaxEvents={3}
             weekends={true}
             height={640}
@@ -411,7 +497,7 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
         />
       )}
 
-      {/* Custom Booking Detail Modal */}
+      {/* Unlinked Custom Booking Detail Modal */}
       {selectedBooking && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-gray-200 shadow-2xl space-y-4">
@@ -444,7 +530,7 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
                 <span className="font-mono font-semibold text-[#1A1A1A] tabular-nums">
                   {selectedBooking.allDay
                     ? selectedBooking.start.slice(0, 10)
-                    : new Date(selectedBooking.start).toLocaleString()}
+                    : formatDateTimeManila(selectedBooking.start)}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -465,72 +551,33 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
             </div>
 
             {!readOnly && (
-              <>
-                <div className="pt-2 border-t border-gray-100 space-y-2">
-                  <div className="text-[11px] font-semibold text-gray-500">Update schedule status</div>
-                  <div className="grid grid-cols-3 gap-2 text-xs">
-                    {(['scheduled', 'ongoing', 'completed'] as const).map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        onClick={() => {
-                          store.updateCalendarEventStatus(selectedBooking.calendarID, st);
-                          setSelectedBooking({ ...selectedBooking, status: st });
-                        }}
-                        className={`py-2 rounded-xl font-bold capitalize cursor-pointer border ${
-                          selectedBooking.status === st
-                            ? 'bg-[#FFE27A] border-[#1A1A1A]/20 text-[#1A1A1A]'
-                            : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'
-                        }`}
-                      >
-                        {st}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        store.updateCalendarEventStatus(selectedBooking.calendarID, 'cancelled');
-                        setSelectedBooking(null);
-                      }}
-                      className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Ban className="w-3.5 h-3.5" />
-                      Cancel reservation
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRebookFromSelected(selectedBooking)}
-                      className="px-3 py-2 rounded-xl bg-[#FFE27A] hover:bg-[#fed650] text-[#1A1A1A] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Re-book
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        store.deleteCalendarEvent(selectedBooking.calendarID);
-                        setSelectedBooking(null);
-                      }}
-                      className="p-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 cursor-pointer"
-                      title="Delete permanently"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setSelectedBooking(null)}
-                    className="px-4 py-2 rounded-xl bg-white border border-gray-300 text-[#1A1A1A] font-semibold text-xs cursor-pointer"
+                    onClick={() => handleOpenRebook(selectedBooking)}
+                    className="px-3 py-2 rounded-xl bg-[#FFE27A] hover:bg-[#fed650] text-[#1A1A1A] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    Close
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Re-book
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCancelConfirmBooking(selectedBooking)}
+                    className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    Cancel booking
                   </button>
                 </div>
-              </>
+                <button
+                  type="button"
+                  onClick={() => setSelectedBooking(null)}
+                  className="px-4 py-2 rounded-xl bg-white border border-gray-300 text-[#1A1A1A] font-semibold text-xs cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
             )}
 
             {readOnly && (
@@ -546,169 +593,244 @@ export const CentralizedCalendar: React.FC<CentralizedCalendarProps> = ({
         </div>
       )}
 
-      {/* Add / Re-book Calendar Schedule Modal */}
-      {showAddModal && !readOnly && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-gray-200 shadow-2xl">
-            <div className="flex items-center justify-between pb-3 border-b border-gray-100 mb-4">
+      {/* Cancel Booking Confirmation Prompt */}
+      {cancelConfirmBooking && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/75">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-6 border border-gray-200 shadow-2xl space-y-4">
+            <h3 className="text-base font-extrabold text-[#1A1A1A]">
+              Are you sure to cancel this booking?
+            </h3>
+            <p className="text-xs text-gray-600">
+              <span className="font-bold text-[#1A1A1A]">{cancelConfirmBooking.title}</span> (
+              {cancelConfirmBooking.customerName}) will be removed from the Centralized Calendar.
+            </p>
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setCancelConfirmBooking(null)}
+                className="py-2.5 rounded-xl bg-white border border-gray-300 text-[#1A1A1A] font-semibold text-xs cursor-pointer min-h-[42px]"
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmCancelBooking}
+                className="py-2.5 rounded-xl bg-[#DC2626] hover:bg-red-700 text-white font-bold text-xs cursor-pointer min-h-[42px]"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Re-book Modal (Checks Outlet Space Availability) */}
+      {rebookTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/75">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-gray-200 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <h3 className="text-base font-extrabold text-[#1A1A1A]">Add calendar reservation</h3>
-                <p className="text-xs text-gray-500">
-                  Syncs instantly across Reservations, Front-Desk, Admin, and outlet dashboards
+                <h3 className="text-base font-extrabold text-[#1A1A1A]">Re-book reservation</h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  {rebookTarget.outletName} · {rebookTarget.title}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowAddModal(false)}
+                onClick={() => setRebookTarget(null)}
                 className="text-gray-400 hover:text-[#1A1A1A] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateSchedule} className="space-y-3 text-xs">
+            {rebookError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+                {rebookError}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmitRebook} className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-gray-600 mb-1">Outlet *</label>
-                  <select
-                    value={newOutletSlug}
-                    onChange={(e) => setNewOutletSlug(e.target.value as OutletSlug)}
-                    className="w-full p-2.5 rounded-xl border border-gray-300 bg-white"
-                  >
-                    {filterableOutlets.map((o) => (
-                      <option key={o.id} value={o.slug}>
-                        {o.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-gray-600 mb-1">Category *</label>
-                  <select
-                    value={newCategory}
-                    onChange={(e) => setNewCategory(e.target.value as CalendarEventCategory)}
-                    className="w-full p-2.5 rounded-xl border border-gray-300 bg-white"
-                  >
-                    <option value="Reservation">Reservation</option>
-                    <option value="Booking">Booking</option>
-                    <option value="Tournament">Tournament</option>
-                    <option value="Function">Function</option>
-                    <option value="Maintenance">Maintenance</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-gray-600 mb-1">Activity / Title *</label>
-                <input
-                  type="text"
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="e.g. Indoor Court Private Match"
-                  className="w-full p-2.5 rounded-xl border border-gray-300"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-gray-600 mb-1">Customer / Group *</label>
-                <input
-                  type="text"
-                  value={newCustomer}
-                  onChange={(e) => setNewCustomer(e.target.value)}
-                  placeholder="e.g. Marco Reyes"
-                  className="w-full p-2.5 rounded-xl border border-gray-300"
-                  required
-                />
-              </div>
-
-              <div className="flex items-center justify-between pt-1">
-                <label className="inline-flex items-center gap-2 font-semibold text-gray-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={newAllDay}
-                    onChange={(e) => setNewAllDay(e.target.checked)}
-                    className="rounded border-gray-300"
-                  />
-                  All-day reservation
-                </label>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-gray-600 mb-1">Date *</label>
+                  <label className="block font-semibold text-gray-600 mb-1">New date *</label>
                   <input
                     type="date"
-                    value={newDate}
-                    onChange={(e) => setNewDate(e.target.value)}
-                    className="w-full p-2.5 rounded-xl border border-gray-300"
+                    value={rebookDate}
+                    onChange={(e) => setRebookDate(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-gray-300 font-bold text-[#1A1A1A]"
                     required
                   />
                 </div>
-                {newAllDay ? (
-                  <div>
-                    <label className="block font-semibold text-gray-600 mb-1">End date</label>
-                    <input
-                      type="date"
-                      value={newEndDate}
-                      onChange={(e) => setNewEndDate(e.target.value)}
-                      className="w-full p-2.5 rounded-xl border border-gray-300"
-                    />
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <div>
-                      <label className="block font-semibold text-gray-600 mb-1">Start</label>
-                      <input
-                        type="time"
-                        value={newStartTime}
-                        onChange={(e) => setNewStartTime(e.target.value)}
-                        className="w-full p-2 rounded-xl border border-gray-300"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-gray-600 mb-1">End</label>
-                      <input
-                        type="time"
-                        value={newEndTime}
-                        onChange={(e) => setNewEndTime(e.target.value)}
-                        className="w-full p-2 rounded-xl border border-gray-300"
-                      />
-                    </div>
-                  </div>
-                )}
+                <div>
+                  <label className="block font-semibold text-gray-600 mb-1">New start time *</label>
+                  <input
+                    type="time"
+                    value={rebookTime}
+                    onChange={(e) => setRebookTime(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-gray-300 font-bold text-[#1A1A1A]"
+                    required
+                  />
+                </div>
               </div>
-
-              <div>
-                <label className="block font-semibold text-gray-600 mb-1">Notes</label>
-                <textarea
-                  value={newNotes}
-                  onChange={(e) => setNewNotes(e.target.value)}
-                  rows={2}
-                  placeholder="Optional setup details or equipment notes"
-                  className="w-full p-2.5 rounded-xl border border-gray-300"
-                />
-              </div>
-
               <div className="grid grid-cols-2 gap-2.5 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="py-2.5 rounded-xl bg-white border border-gray-300 text-[#1A1A1A] font-semibold cursor-pointer"
+                  onClick={() => setRebookTarget(null)}
+                  className="py-2.5 rounded-xl bg-white border border-gray-300 font-semibold cursor-pointer min-h-[42px]"
                 >
-                  Cancel
+                  Back
                 </button>
                 <button
                   type="submit"
-                  className="py-2.5 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] font-bold cursor-pointer"
+                  className="py-2.5 rounded-xl bg-[#FFE27A] hover:bg-[#fed650] text-[#1A1A1A] font-bold cursor-pointer min-h-[42px]"
                 >
-                  Save reservation
+                  Confirm Re-book
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      {/* STEP 1: Outlet Picker Modal (Excluding F&B POS) */}
+      {showOutletPicker && !readOnly && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 animate-in fade-in duration-150">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 border border-gray-200 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-gray-100">
+              <div>
+                <h3 className="text-base font-extrabold text-[#1A1A1A]">
+                  Select outlet for booking
+                </h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Target date &amp; time:{' '}
+                  <span className="font-mono font-bold text-[#1A1A1A]">
+                    {pickedDate} · {pickedTime} PHT
+                  </span>{' '}
+                  · Syncs directly to the transaction ledger
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOutletPicker(false)}
+                className="text-gray-400 hover:text-[#1A1A1A] cursor-pointer"
+                aria-label="Close outlet picker"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {bookableOutlets.map((o) => {
+                const isSuggested = currentOutlet?.slug === o.slug;
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => {
+                      setShowOutletPicker(false);
+                      setBookingOutlet(o);
+                    }}
+                    className={`text-left p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 group ${
+                      isSuggested
+                        ? 'bg-[#FFE27A]/45 border-[#1A1A1A]/30 hover:bg-[#FFE27A]'
+                        : 'bg-[#F7F7F7]/80 border-gray-200 hover:bg-[#FFE27A]/35 hover:border-[#1A1A1A]/30'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <Building2 className="w-3.5 h-3.5 text-[#1A1A1A] shrink-0" />
+                        <span className="font-extrabold text-xs text-[#1A1A1A] truncate">
+                          {o.name}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-500 mt-1 line-clamp-1">{o.description}</p>
+                    </div>
+                    <ArrowRight className="w-4 h-4 text-gray-400 group-hover:text-[#1A1A1A] shrink-0" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* STEP 2: Real Outlet Create Transaction Form Modal Pre-filled from Calendar */}
+      {bookingOutlet && !readOnly && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 animate-in fade-in duration-150">
+          <div className="bg-[#F7F7F7] rounded-3xl max-w-5xl w-full max-h-[92vh] overflow-y-auto p-5 sm:p-7 border border-gray-200 shadow-2xl">
+            <div className="mb-4 pb-3 border-b border-gray-200 flex items-center justify-between gap-3">
+              <div className="inline-flex items-center gap-2">
+                <span className="px-2.5 py-1 rounded-full bg-[#FFE27A] text-[#1A1A1A] text-[11px] font-extrabold">
+                  {bookingOutlet.name}
+                </span>
+                <span className="text-xs font-semibold text-gray-600">
+                  Calendar Booking · {pickedDate} {pickedTime} PHT
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBookingOutlet(null);
+                  setShowOutletPicker(true);
+                }}
+                className="text-xs font-bold text-gray-600 hover:text-[#1A1A1A] underline cursor-pointer"
+              >
+                Change outlet
+              </button>
+            </div>
+            <OutletTransactionForm
+              outlet={bookingOutlet}
+              user={currentUser}
+              initialDate={pickedDate}
+              initialTime={pickedTime}
+              onSuccess={handleTransactionCreatedFromCalendar}
+              onCancel={() => setBookingOutlet(null)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Settlement Workflows when creating from Calendar */}
+      {qrModalTx && (
+        <QrPhModal
+          transaction={qrModalTx}
+          onClose={() => setQrModalTx(null)}
+          onSuccess={(msg) => {
+            if (msg) showNotice('info', msg);
+          }}
+          onVoidCancelledInitial={(txId) => {
+            showNotice(
+              'warn',
+              `Booking ${txId} was voided and removed because initial QR Ph payment was cancelled.`
+            );
+          }}
+        />
+      )}
+
+      {initialCashDownTx && (
+        <InitialDownPaymentCashModal
+          transaction={initialCashDownTx}
+          defaultReceiver={currentUser.name.split(' (')[0]}
+          onConfirmed={(settled) => {
+            setInitialCashDownTx(null);
+            showNotice(
+              'info',
+              `Cash payment of ₱${settled.toLocaleString('en-PH', {
+                minimumFractionDigits: 2,
+              })} confirmed and synced to calendar.`
+            );
+          }}
+          onCancelledAndVoided={(txId) => {
+            setInitialCashDownTx(null);
+            showNotice(
+              'warn',
+              `Booking ${txId} was voided and removed because initial payment was cancelled.`
+            );
+          }}
+        />
+      )}
     </section>
   );
 };
+

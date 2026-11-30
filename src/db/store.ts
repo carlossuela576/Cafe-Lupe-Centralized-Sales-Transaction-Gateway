@@ -34,7 +34,9 @@ import {
   PaymentArrangement,
   PaymentChannel,
   OutletSlug,
+  OutletCashOnHandSummary,
 } from '../types';
+import { getManilaDateKeyFromIso, manilaDateTimeToIso } from '../utils/timeFormat';
 
 import {
   INITIAL_USERS,
@@ -138,8 +140,13 @@ function parseDateTimeMs(dateStr: string, timeStr: string, fallbackTime: string)
   const cleanTime = (timeStr || fallbackTime || '00:00').trim();
   if (!cleanDate) return NaN;
   const normalizedTime = cleanTime.length === 5 ? `${cleanTime}:00` : cleanTime;
-  const parsed = new Date(`${cleanDate}T${normalizedTime}`).getTime();
+  const hasTz = /[zZ]|[+-]\d{2}:\d{2}$/.test(normalizedTime);
+  const parsed = new Date(`${cleanDate}T${normalizedTime}${hasTz ? '' : '+08:00'}`).getTime();
   return parsed;
+}
+
+function intervalsOverlap(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
+  return aStart < bEnd && bStart < aEnd;
 }
 
 export class CafeLupeStore {
@@ -414,7 +421,75 @@ export class CafeLupeStore {
     return newService;
   }
 
-  // --- Space / Room / Table Occupancy Engine (Revision 004) ---
+  private resolveOutletSlug(outletName: string): OutletSlug {
+    const found = this.outlets.find(
+      (o) => o.name.toLowerCase() === (outletName || '').trim().toLowerCase()
+    );
+    return found?.slug || 'custom';
+  }
+
+  private getUnitNameFromTx(slug: OutletSlug, tx: MasterTransaction): string | null {
+    if (slug === 'pickleball') {
+      return this.pickleballRows.find((r) => r.pickleballID === tx.outletRefId)?.court || null;
+    }
+    if (slug === 'billiards') {
+      return this.billiardsRows.find((r) => r.billiardsID === tx.outletRefId)?.place || null;
+    }
+    if (slug === 'tabletennis') {
+      return this.tableTennisRows.find((r) => r.tabletennisID === tx.outletRefId)?.tableNo || null;
+    }
+    if (slug === 'ktv') {
+      return this.ktvRows.find((r) => r.ktvID === tx.outletRefId)?.room || null;
+    }
+    if (slug === 'hostel') {
+      return this.hostelRows.find((r) => r.hostelID === tx.outletRefId)?.roomType || null;
+    }
+    return null;
+  }
+
+  private inferUnitFromCalendarEvent(slug: OutletSlug, ev: CalendarEventRecord): string | null {
+    const units = OUTLET_SPACE_UNITS[slug] || [];
+    const haystack = `${ev.title} ${ev.notes || ''}`.toLowerCase();
+    for (const unit of units) {
+      if (haystack.includes(unit.toLowerCase())) return unit;
+      if (slug === 'pickleball') {
+        if (unit.startsWith('Al Fresco') && haystack.includes('al fresco')) return unit;
+        if (unit.startsWith('Indoor') && haystack.includes('indoor')) return unit;
+      }
+      if (slug === 'ktv') {
+        const roomNum = unit.replace('Room ', '').trim();
+        if (
+          haystack.includes(`room ${roomNum}`) ||
+          haystack.includes(`ktv ${roomNum}`) ||
+          haystack.includes(`suite ${roomNum}`) ||
+          haystack.includes(`ktv${roomNum}`)
+        ) {
+          return unit;
+        }
+      }
+    }
+    return null;
+  }
+
+  private parseCalendarEventWindow(ev: CalendarEventRecord): { startMs: number; endMs: number } | null {
+    const parseIsoOrManila = (raw: string, defaultTime: string): number => {
+      if (!raw) return NaN;
+      if (raw.includes('T')) {
+        const hasTz = /[zZ]|[+-]\d{2}:\d{2}$/.test(raw);
+        return new Date(hasTz ? raw : `${raw}+08:00`).getTime();
+      }
+      return parseDateTimeMs(raw.slice(0, 10), defaultTime, defaultTime);
+    };
+    const startMs = parseIsoOrManila(ev.start, ev.allDay ? '00:00' : '09:00');
+    if (Number.isNaN(startMs)) return null;
+    let endMs = ev.end ? parseIsoOrManila(ev.end, ev.allDay ? '23:59' : '10:00') : NaN;
+    if (Number.isNaN(endMs) || endMs <= startMs) {
+      endMs = startMs + (ev.allDay ? 24 * 60 * 60_000 : 60 * 60_000);
+    }
+    return { startMs, endMs };
+  }
+
+  // --- Space / Room / Table Occupancy Engine (Revision 004 + Rev 005 Time-Window Support) ---
   public getSpaceOccupancy(outletSlug?: OutletSlug): SpaceUnitStatus[] {
     const nowMs = Date.now();
     const targetOutlets = outletSlug
@@ -448,32 +523,18 @@ export class CafeLupeStore {
           if (matchedTx) {
             const child = this.hostelRows.find((r) => r.hostelID === matchedTx!.outletRefId);
             if (child) {
-              endsAt = `${child.checkOut}T${child.checkOutTime || '12:00'}:00`;
+              endsAt = `${child.checkOut}T${child.checkOutTime || '12:00'}:00+08:00`;
             }
           }
         } else {
           matchedTx = activeTxs.find((tx) => {
             if (tx.timerStoppedAt || !tx.timerEndsAt) return false;
+            const startMs = tx.timerStartedAt
+              ? new Date(tx.timerStartedAt).getTime()
+              : new Date(tx.transactionDateTime).getTime();
             const endMs = new Date(tx.timerEndsAt).getTime();
-            if (Number.isNaN(endMs) || endMs <= nowMs) return false;
-
-            if (slug === 'pickleball') {
-              const c = this.pickleballRows.find((r) => r.pickleballID === tx.outletRefId);
-              return c?.court === unitName;
-            }
-            if (slug === 'billiards') {
-              const c = this.billiardsRows.find((r) => r.billiardsID === tx.outletRefId);
-              return c?.place === unitName;
-            }
-            if (slug === 'tabletennis') {
-              const c = this.tableTennisRows.find((r) => r.tabletennisID === tx.outletRefId);
-              return c?.tableNo === unitName;
-            }
-            if (slug === 'ktv') {
-              const c = this.ktvRows.find((r) => r.ktvID === tx.outletRefId);
-              return c?.room === unitName;
-            }
-            return false;
+            if (Number.isNaN(endMs) || nowMs >= endMs || nowMs < startMs) return false;
+            return this.getUnitNameFromTx(slug, tx) === unitName;
           });
           if (matchedTx) {
             endsAt = matchedTx.timerEndsAt || null;
@@ -495,8 +556,122 @@ export class CafeLupeStore {
     return results;
   }
 
+  public getSpaceOccupancyForWindow(
+    outletSlug: OutletSlug | undefined,
+    windowStartMs: number,
+    windowEndMs: number,
+    excludeTransactionId?: string
+  ): SpaceUnitStatus[] {
+    const targetOutlets = outletSlug
+      ? SPACE_MANAGED_OUTLETS.filter((s) => s === outletSlug)
+      : SPACE_MANAGED_OUTLETS;
+
+    const results: SpaceUnitStatus[] = [];
+
+    for (const slug of targetOutlets) {
+      const units = OUTLET_SPACE_UNITS[slug] || [];
+      const outletObj = this.getOutletBySlug(slug);
+      const outletName = outletObj?.name || slug;
+
+      const activeTxs = this.transactions.filter(
+        (tx) =>
+          tx.outletSlug === slug &&
+          tx.transactionStatus !== 'void' &&
+          !tx.isBorrowEntry &&
+          tx.transactionID !== excludeTransactionId
+      );
+
+      const activeEvents = this.calendarEvents.filter(
+        (ev) =>
+          ev.outletSlug === slug &&
+          ev.status !== 'cancelled' &&
+          (!excludeTransactionId || ev.linkedTransactionId !== excludeTransactionId)
+      );
+
+      for (const unitName of units) {
+        let matchedTx: MasterTransaction | undefined;
+        let matchedEvent: CalendarEventRecord | undefined;
+        let endsAt: string | null = null;
+
+        if (slug === 'hostel') {
+          matchedTx = activeTxs.find((tx) => {
+            const child = this.hostelRows.find((r) => r.hostelID === tx.outletRefId);
+            if (!child || child.roomType !== unitName) return false;
+            const startMs = parseDateTimeMs(child.checkIn, child.checkInTime || '14:00', '14:00');
+            const endMs = parseDateTimeMs(child.checkOut, child.checkOutTime || '12:00', '12:00');
+            if (Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
+            return intervalsOverlap(startMs, endMs, windowStartMs, windowEndMs);
+          });
+          if (matchedTx) {
+            const child = this.hostelRows.find((r) => r.hostelID === matchedTx!.outletRefId);
+            if (child) {
+              endsAt = `${child.checkOut}T${child.checkOutTime || '12:00'}:00+08:00`;
+            }
+          }
+        } else {
+          matchedTx = activeTxs.find((tx) => {
+            if (tx.timerStoppedAt) return false;
+            if (this.getUnitNameFromTx(slug, tx) !== unitName) return false;
+            const txStartMs = tx.timerStartedAt
+              ? new Date(tx.timerStartedAt).getTime()
+              : tx.scheduledAt
+              ? new Date(tx.scheduledAt).getTime()
+              : new Date(tx.transactionDateTime).getTime();
+            const txEndMs = tx.timerEndsAt
+              ? new Date(tx.timerEndsAt).getTime()
+              : txStartMs + (tx.timerDurationMinutes || 60) * 60_000;
+            if (Number.isNaN(txStartMs) || Number.isNaN(txEndMs)) return false;
+            return intervalsOverlap(txStartMs, txEndMs, windowStartMs, windowEndMs);
+          });
+          if (matchedTx) {
+            endsAt = matchedTx.timerEndsAt || null;
+          }
+        }
+
+        if (!matchedTx) {
+          matchedEvent = activeEvents.find((ev) => {
+            if (ev.linkedTransactionId && activeTxs.some((t) => t.transactionID === ev.linkedTransactionId)) {
+              return false;
+            }
+            const inferred = this.inferUnitFromCalendarEvent(slug, ev);
+            if (inferred !== unitName) return false;
+            const win = this.parseCalendarEventWindow(ev);
+            if (!win) return false;
+            return intervalsOverlap(win.startMs, win.endMs, windowStartMs, windowEndMs);
+          });
+          if (matchedEvent) {
+            endsAt = matchedEvent.end || matchedEvent.start;
+          }
+        }
+
+        results.push({
+          outletSlug: slug,
+          outletName,
+          unitName,
+          status: matchedTx || matchedEvent ? 'occupied' : 'available',
+          occupiedBy: matchedTx?.customerName || matchedEvent?.customerName || null,
+          transactionId: matchedTx?.transactionID || matchedEvent?.linkedTransactionId || null,
+          endsAt,
+        });
+      }
+    }
+
+    return results;
+  }
+
   public getAvailableUnits(outletSlug: OutletSlug): string[] {
     return this.getSpaceOccupancy(outletSlug)
+      .filter((u) => u.status === 'available')
+      .map((u) => u.unitName);
+  }
+
+  public getAvailableUnitsForWindow(
+    outletSlug: OutletSlug,
+    windowStartMs: number,
+    windowEndMs: number,
+    excludeTransactionId?: string
+  ): string[] {
+    return this.getSpaceOccupancyForWindow(outletSlug, windowStartMs, windowEndMs, excludeTransactionId)
       .filter((u) => u.status === 'available')
       .map((u) => u.unitName);
   }
@@ -557,7 +732,7 @@ export class CafeLupeStore {
   }
 
   /**
-   * Create Master Transaction + dedicated child table record + initial installment (Revision 004)
+   * Create Master Transaction + dedicated child table record + initial installment (Revision 004 + Rev 005 Schedule Sync)
    */
   public createTransaction(params: {
     outletSlug: OutletSlug;
@@ -575,6 +750,7 @@ export class CafeLupeStore {
     deferCashSettlement?: boolean;
     hourlyRate?: number | null;
     timerDurationMinutes?: number | null;
+    scheduledAt?: string | null;
     childTableData: Record<string, any>;
   }): MasterTransaction {
     const count = this.transactions.length + 1;
@@ -592,21 +768,38 @@ export class CafeLupeStore {
           )
         : calculateDiscountBreakdown(params.transactionAmount, discountApplied);
 
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const isPayLater = params.paymentArrangement === 'Pay Later';
     const isDownPaymentFlow = params.paymentArrangement === 'Down Payment' && totalAmount > 0;
     const isEventsBooking = params.outletSlug === 'events' && totalAmount === 0;
+
+    // Resolve Manila schedule timestamp (> submitNow + 5 mins = future reservation)
+    let schedMs = params.scheduledAt ? new Date(params.scheduledAt).getTime() : NaN;
+    if (Number.isNaN(schedMs) && params.outletSlug === 'hostel' && params.childTableData?.checkIn) {
+      schedMs = parseDateTimeMs(
+        params.childTableData.checkIn,
+        params.childTableData.checkInTime || '14:00',
+        '14:00'
+      );
+    } else if (
+      Number.isNaN(schedMs) &&
+      params.outletSlug === 'events' &&
+      params.childTableData?.eventDate
+    ) {
+      schedMs = parseDateTimeMs(
+        params.childTableData.eventDate,
+        params.childTableData.specificTimeStart || params.childTableData.timeRangeStart || '10:00',
+        '10:00'
+      );
+    }
+    const isFutureReservation = !Number.isNaN(schedMs) && schedMs > nowMs + 5 * 60_000;
+    const effectiveScheduledAt = !Number.isNaN(schedMs) ? new Date(schedMs).toISOString() : nowIso;
 
     const plannedDownAmount = isDownPaymentFlow
       ? round2(Math.min(totalAmount, Math.max(0, Number(params.downPaymentAmount) || 0)))
       : totalAmount;
 
-    // Revision 004:
-    // - Pay Later always starts pending with 0 paid.
-    // - Events zero-amount contracts start pending (reservation contract hold).
-    // - Down Payment starts pending awaiting initial confirmation.
-    // - Upfront timed outlets with deferCashSettlement=true start pending until Cash modal confirms (cancel voids immediately).
-    // - Otherwise Full Payment Cash clears immediately (or totalAmount === 0 on complimentary Pool/Parking).
     const isPaidNow =
       !isPayLater &&
       !isEventsBooking &&
@@ -622,12 +815,12 @@ export class CafeLupeStore {
         ? `QRPH-${year}-${params.outletSlug.toUpperCase()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`
         : null;
 
-    // Timer setup for timed outlets
+    // Timer setup for timed outlets (anchored to future scheduled start if >5 mins ahead)
     const isTimed = TIMED_OUTLET_SLUGS.includes(params.outletSlug);
     const timerMins = isTimed ? Math.max(1, Number(params.timerDurationMinutes) || 60) : null;
-    const nowMs = Date.now();
-    const timerStartedAt = timerMins ? new Date(nowMs).toISOString() : null;
-    const timerEndsAt = timerMins ? new Date(nowMs + timerMins * 60_000).toISOString() : null;
+    const timerAnchorMs = isFutureReservation ? schedMs : nowMs;
+    const timerStartedAt = timerMins ? new Date(timerAnchorMs).toISOString() : null;
+    const timerEndsAt = timerMins ? new Date(timerAnchorMs + timerMins * 60_000).toISOString() : null;
 
     const childId = `cld-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     let childTable = `${params.outletSlug}_transactions`;
@@ -832,6 +1025,8 @@ export class CafeLupeStore {
       balanceDue,
       transactionStatus: initialStatus,
       transactionDateTime: nowIso,
+      scheduledAt: effectiveScheduledAt,
+      isReservation: isFutureReservation || isEventsBooking,
       paymentArrangement: params.paymentArrangement,
       paymentChannel: params.paymentChannel,
       initialPaymentMode: params.paymentChannel,
@@ -850,6 +1045,40 @@ export class CafeLupeStore {
     };
 
     this.transactions.unshift(newTx);
+
+    // Auto-create linked CalendarEventRecord for future non-events reservations (events already inserted above)
+    if (isFutureReservation && params.outletSlug !== 'events') {
+      let calStart = effectiveScheduledAt;
+      let calEnd: string | null = timerEndsAt
+        ? timerEndsAt
+        : new Date((schedMs || nowMs) + 60 * 60_000).toISOString();
+      if (params.outletSlug === 'hostel' && params.childTableData?.checkIn) {
+        calStart = manilaDateTimeToIso(
+          params.childTableData.checkIn,
+          params.childTableData.checkInTime || '14:00'
+        );
+        calEnd = manilaDateTimeToIso(
+          params.childTableData.checkOut || params.childTableData.checkIn,
+          params.childTableData.checkOutTime || '12:00'
+        );
+      }
+      this.calendarEvents.unshift({
+        calendarID: `cal-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        outletSlug: params.outletSlug,
+        outletName: params.outletName,
+        title: params.outletService,
+        customerName: newTx.customerName,
+        category: 'Reservation',
+        start: calStart,
+        end: calEnd,
+        allDay: false,
+        notes: `${params.paymentArrangement} · ${params.paymentChannel} · ${transactionID}`,
+        status: 'scheduled',
+        linkedTransactionId: transactionID,
+        createdBy: params.employeeHandler,
+        createdAt: nowIso,
+      });
+    }
 
     const initialInstallmentId = `inst-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     if (totalAmount > 0 && !isPayLater) {
@@ -872,6 +1101,7 @@ export class CafeLupeStore {
         id: `csh-${Date.now()}`,
         transactionId: transactionID,
         installmentId: initialInstallmentId,
+        outletSlug: params.outletSlug,
         outletName: params.outletName,
         customerName: params.customerName,
         amount: amountPaid,
@@ -937,6 +1167,7 @@ export class CafeLupeStore {
         id: `csh-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
         transactionId: tx.transactionID,
         installmentId: pendingInit.installmentID,
+        outletSlug: tx.outletSlug,
         outletName: tx.outletName,
         customerName: tx.customerName,
         amount: pendingInit.amount,
@@ -978,6 +1209,12 @@ export class CafeLupeStore {
           }
         : t
     );
+
+    // Sync calendar removal if linked
+    this.calendarEvents = this.calendarEvents.map((ev) =>
+      ev.linkedTransactionId === transactionId ? { ...ev, status: 'cancelled' } : ev
+    );
+
     this.notify();
   }
 
@@ -1071,6 +1308,7 @@ export class CafeLupeStore {
           id: `csh-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
           transactionId: tx.transactionID,
           installmentId: targetInstId,
+          outletSlug: tx.outletSlug,
           outletName: tx.outletName,
           customerName: tx.customerName,
           amount: targetAmount,
@@ -1299,16 +1537,78 @@ export class CafeLupeStore {
     };
   }
 
-  // --- Workflows: Cash Confirmation (FR83) ---
+  // --- Workflows: Cash Confirmation & cash_on_hand Lifecycle (FR83 + Revision 005) ---
   public getCashConfirmations(): CashConfirmation[] {
     return [...this.cashConfirmations];
   }
 
   public approveCashConfirmation(id: string, adminName: string): void {
     this.cashConfirmations = this.cashConfirmations.map((c) =>
-      c.id === id ? { ...c, status: 'confirmed', approvedBy: adminName, approvedAt: new Date().toISOString() } : c
+      c.id === id && c.status === 'pending_audit'
+        ? { ...c, status: 'confirmed', approvedBy: adminName, approvedAt: new Date().toISOString() }
+        : c
     );
     this.notify();
+  }
+
+  public depositCashConfirmation(
+    id: string,
+    actorName: string
+  ): { success: boolean; error?: string } {
+    const target = this.cashConfirmations.find((c) => c.id === id);
+    if (!target) return { success: false, error: 'Cash confirmation record not found.' };
+    if (target.status === 'deposited') {
+      return { success: false, error: 'This cash entry has already been deposited.' };
+    }
+    if (target.status !== 'confirmed') {
+      return { success: false, error: 'Only confirmed cash entries can be marked as Deposited.' };
+    }
+
+    this.cashConfirmations = this.cashConfirmations.map((c) =>
+      c.id === id
+        ? {
+            ...c,
+            status: 'deposited',
+            depositedBy: actorName,
+            depositedAt: new Date().toISOString(),
+          }
+        : c
+    );
+    this.notify();
+    return { success: true };
+  }
+
+  public getCashOnHand(outletSlug?: OutletSlug | 'all'): number {
+    const confirmedSum = this.cashConfirmations
+      .filter((c) => {
+        if (c.status !== 'confirmed') return false;
+        if (!outletSlug || outletSlug === 'all') return true;
+        const resolvedSlug = c.outletSlug || this.resolveOutletSlug(c.outletName);
+        return resolvedSlug === outletSlug;
+      })
+      .reduce((acc, c) => acc + c.amount, 0);
+
+    const activeBorrowed = this.getActiveBorrowedTotal(outletSlug);
+    return round2(Math.max(0, confirmedSum - activeBorrowed));
+  }
+
+  public getPerOutletCashOnHandBreakdown(): OutletCashOnHandSummary[] {
+    return this.outlets.map((outlet) => {
+      const confirmedItems = this.cashConfirmations.filter((c) => {
+        if (c.status !== 'confirmed') return false;
+        const resolvedSlug = c.outletSlug || this.resolveOutletSlug(c.outletName);
+        return resolvedSlug === outlet.slug;
+      });
+      const confirmedGross = round2(confirmedItems.reduce((acc, c) => acc + c.amount, 0));
+      const activeBorrowed = this.getActiveBorrowedTotal(outlet.slug);
+      return {
+        outlet,
+        confirmedGross,
+        activeBorrowed,
+        cashOnHand: round2(Math.max(0, confirmedGross - activeBorrowed)),
+        confirmedCount: confirmedItems.length,
+      };
+    });
   }
 
   // --- Workflows: Void Requests (Revision 004: Paid transactions CANNOT be voided) ---
@@ -1382,6 +1682,9 @@ export class CafeLupeStore {
             }
           : t
       );
+      this.calendarEvents = this.calendarEvents.map((ev) =>
+        ev.linkedTransactionId === req.transactionId ? { ...ev, status: 'cancelled' } : ev
+      );
     }
     this.notify();
     return { success: true };
@@ -1412,6 +1715,9 @@ export class CafeLupeStore {
             version: t.version + 1,
           }
         : t
+    );
+    this.calendarEvents = this.calendarEvents.map((ev) =>
+      ev.linkedTransactionId === transactionId ? { ...ev, status: 'cancelled' } : ev
     );
     this.notify();
     return { success: true };
@@ -1452,6 +1758,17 @@ export class CafeLupeStore {
     const outlet = this.getOutletBySlug(params.outletSlug);
     if (!outlet) {
       return { success: false, error: 'Selected outlet not found.' };
+    }
+
+    const outletCashAvailable = this.getCashOnHand(params.outletSlug);
+    if (cleanAmount > outletCashAvailable) {
+      return {
+        success: false,
+        error: `Insufficient cash_on_hand in ${outlet.name}. Available cash_on_hand: ₱${outletCashAvailable.toLocaleString(
+          'en-PH',
+          { minimumFractionDigits: 2 }
+        )}.`,
+      };
     }
 
     const nowIso = new Date().toISOString();
@@ -1631,6 +1948,207 @@ export class CafeLupeStore {
     this.notify();
   }
 
+  // --- Reservation Cancellation & Re-Booking (Revision 005) ---
+  public cancelUpcomingReservation(params: {
+    calendarID?: string;
+    transactionId?: string;
+    actorName: string;
+  }): { success: boolean; error?: string } {
+    const calEv = params.calendarID
+      ? this.calendarEvents.find((ev) => ev.calendarID === params.calendarID)
+      : params.transactionId
+      ? this.calendarEvents.find((ev) => ev.linkedTransactionId === params.transactionId)
+      : undefined;
+
+    const linkedTxId = params.transactionId || calEv?.linkedTransactionId || undefined;
+    if (linkedTxId) {
+      const tx = this.getTransactionById(linkedTxId);
+      if (tx) {
+        if (tx.transactionStatus === 'paid') {
+          return {
+            success: false,
+            error: 'Settled (Paid) transactions are immutable and cannot be voided via booking cancel.',
+          };
+        }
+        if (tx.transactionStatus === 'pending') {
+          const voidRes = this.voidPendingTransaction(linkedTxId, params.actorName);
+          if (!voidRes.success) return voidRes;
+        }
+      }
+    }
+
+    if (params.calendarID || linkedTxId) {
+      this.calendarEvents = this.calendarEvents.map((ev) =>
+        (params.calendarID && ev.calendarID === params.calendarID) ||
+        (linkedTxId && ev.linkedTransactionId === linkedTxId)
+          ? { ...ev, status: 'cancelled' }
+          : ev
+      );
+    }
+
+    this.notify();
+    return { success: true };
+  }
+
+  public rebookReservation(params: {
+    calendarID?: string;
+    transactionId?: string;
+    newDate: string;
+    newStartTime: string;
+    actorName: string;
+  }): { success: boolean; error?: string } {
+    const calEv = params.calendarID
+      ? this.calendarEvents.find((ev) => ev.calendarID === params.calendarID)
+      : params.transactionId
+      ? this.calendarEvents.find((ev) => ev.linkedTransactionId === params.transactionId)
+      : undefined;
+
+    const linkedTxId = params.transactionId || calEv?.linkedTransactionId || undefined;
+    const tx = linkedTxId ? this.getTransactionById(linkedTxId) : undefined;
+    if (!calEv && !tx) {
+      return { success: false, error: 'Reservation record not found.' };
+    }
+
+    const outletSlug = (tx?.outletSlug || calEv?.outletSlug || 'custom') as OutletSlug;
+    const newStartIso = manilaDateTimeToIso(params.newDate, params.newStartTime);
+    const newStartMs = new Date(newStartIso).getTime();
+    if (Number.isNaN(newStartMs)) {
+      return { success: false, error: 'Please select a valid target date and time.' };
+    }
+
+    // Preserve duration
+    let durationMs = 60 * 60_000;
+    if (tx?.timerDurationMinutes && tx.timerDurationMinutes > 0) {
+      durationMs = tx.timerDurationMinutes * 60_000;
+    } else if (tx?.outletSlug === 'hostel') {
+      const hRow = this.hostelRows.find((r) => r.hostelID === tx.outletRefId);
+      durationMs = Math.max(1, hRow?.numberOfNights || 1) * 24 * 60 * 60_000 - 2 * 60 * 60_000;
+    } else if (calEv) {
+      const existingWin = this.parseCalendarEventWindow(calEv);
+      if (existingWin && !calEv.allDay && existingWin.endMs > existingWin.startMs) {
+        durationMs = existingWin.endMs - existingWin.startMs;
+      } else if (outletSlug === 'events') {
+        durationMs = 4 * 60 * 60_000;
+      }
+    }
+    const newEndMs = newStartMs + Math.max(30 * 60_000, durationMs);
+    const newEndIso = new Date(newEndMs).toISOString();
+
+    // Validate outlet space availability overlap
+    if (SPACE_MANAGED_OUTLETS.includes(outletSlug)) {
+      const unitName = tx
+        ? this.getUnitNameFromTx(outletSlug, tx)
+        : calEv
+        ? this.inferUnitFromCalendarEvent(outletSlug, calEv)
+        : null;
+
+      if (unitName) {
+        const occupancy = this.getSpaceOccupancyForWindow(
+          outletSlug,
+          newStartMs,
+          newEndMs,
+          tx?.transactionID
+        );
+        const targetUnit = occupancy.find((u) => u.unitName === unitName);
+        if (targetUnit && targetUnit.status === 'occupied') {
+          return {
+            success: false,
+            error: `${unitName} is already reserved during that schedule (${
+              targetUnit.occupiedBy || 'another booking'
+            }). Pick an available time slot.`,
+          };
+        }
+      }
+    }
+
+    const nowMs = Date.now();
+    const isFutureReservation = newStartMs > nowMs + 5 * 60_000;
+
+    if (tx) {
+      const isTimed = TIMED_OUTLET_SLUGS.includes(tx.outletSlug);
+      this.transactions = this.transactions.map((item) =>
+        item.transactionID === tx.transactionID
+          ? {
+              ...item,
+              scheduledAt: newStartIso,
+              isReservation: isFutureReservation || item.outletSlug === 'events',
+              timerStartedAt: isTimed ? newStartIso : item.timerStartedAt,
+              timerEndsAt: isTimed ? newEndIso : item.timerEndsAt,
+              timerStoppedAt: isTimed ? null : item.timerStoppedAt,
+              timerAcknowledged: false,
+              version: item.version + 1,
+            }
+          : item
+      );
+
+      if (tx.outletSlug === 'hostel') {
+        const endDateManila = getManilaDateKeyFromIso(newEndIso) || params.newDate;
+        this.hostelRows = this.hostelRows.map((r) =>
+          r.hostelID === tx.outletRefId
+            ? {
+                ...r,
+                checkIn: params.newDate,
+                checkInTime: params.newStartTime,
+                checkOut: endDateManila,
+              }
+            : r
+        );
+      } else if (tx.outletSlug === 'events') {
+        const endHHmm = new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Manila',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).format(new Date(newEndMs));
+        this.eventsRows = this.eventsRows.map((r) =>
+          r.eventsID === tx.outletRefId
+            ? {
+                ...r,
+                eventDate: params.newDate,
+                specificTimeStart: params.newStartTime,
+                timeRangeStart: params.newStartTime,
+                timeRangeEnd: endHHmm,
+              }
+            : r
+        );
+      }
+    }
+
+    if (calEv) {
+      this.calendarEvents = this.calendarEvents.map((ev) =>
+        ev.calendarID === calEv.calendarID
+          ? {
+              ...ev,
+              start: newStartIso,
+              end: newEndIso,
+              allDay: false,
+              status: 'scheduled',
+            }
+          : ev
+      );
+    } else if (tx) {
+      this.calendarEvents.unshift({
+        calendarID: `cal-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        outletSlug: tx.outletSlug,
+        outletName: tx.outletName,
+        title: tx.outletService,
+        customerName: tx.customerName,
+        category: 'Reservation',
+        start: newStartIso,
+        end: newEndIso,
+        allDay: false,
+        notes: `Re-booked by ${params.actorName} · ${tx.transactionID}`,
+        status: 'scheduled',
+        linkedTransactionId: tx.transactionID,
+        createdBy: params.actorName,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    this.notify();
+    return { success: true };
+  }
+
   public resetToFactory(): void {
     localStorage.clear();
     this.users = [...INITIAL_USERS];
@@ -1689,7 +2207,7 @@ CREATE TABLE IF NOT EXISTS \`outlets\` (
   \`is_active\` TINYINT(1) NOT NULL DEFAULT 1
 ) ENGINE=InnoDB;
 
--- 3. Immutable Master Transactions Ledger (Revision 004)
+-- 3. Immutable Master Transactions Ledger (Revision 004 / Rev 005)
 CREATE TABLE IF NOT EXISTS \`transactions\` (
   \`transactionID\` VARCHAR(50) PRIMARY KEY,
   \`outletName\` VARCHAR(100) NOT NULL,
@@ -1705,6 +2223,8 @@ CREATE TABLE IF NOT EXISTS \`transactions\` (
   \`balanceDue\` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
   \`transactionStatus\` ENUM('pending', 'paid', 'void') NOT NULL DEFAULT 'pending',
   \`transactionDateTime\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  \`scheduled_at\` DATETIME NULL,
+  \`is_reservation\` TINYINT(1) NOT NULL DEFAULT 0,
   \`paymentArrangement\` ENUM('Full Payment', 'Down Payment', 'Pay Later') NOT NULL,
   \`paymentChannel\` ENUM('Cash', 'QRPh') NOT NULL,
   \`initial_payment_mode\` ENUM('Cash', 'QRPh') NULL,
@@ -1725,6 +2245,22 @@ CREATE TABLE IF NOT EXISTS \`transactions\` (
   \`version\` INT UNSIGNED NOT NULL DEFAULT 1,
   INDEX \`idx_tx_datetime\` (\`transactionDateTime\`),
   INDEX \`idx_tx_status\` (\`transactionStatus\`)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS \`cash_confirmations\` (
+  \`id\` VARCHAR(50) PRIMARY KEY,
+  \`transaction_id\` VARCHAR(50) NOT NULL,
+  \`outlet_slug\` VARCHAR(50) NOT NULL,
+  \`outlet_name\` VARCHAR(100) NOT NULL,
+  \`customer_name\` VARCHAR(150) NOT NULL,
+  \`amount\` DECIMAL(10, 2) NOT NULL,
+  \`cash_received_by\` VARCHAR(100) NULL,
+  \`status\` ENUM('pending_audit', 'confirmed', 'deposited') NOT NULL DEFAULT 'pending_audit',
+  \`approved_by\` VARCHAR(100) NULL,
+  \`approved_at\` DATETIME NULL,
+  \`deposited_by\` VARCHAR(100) NULL,
+  \`deposited_at\` DATETIME NULL,
+  \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
 -- 3B. Borrow Money & Cash Deposit Slips (Revision 004)

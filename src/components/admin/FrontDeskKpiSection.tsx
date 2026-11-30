@@ -50,12 +50,14 @@ export const FrontDeskTimerBoard: React.FC<FrontDeskTimerBoardProps> = ({
     () =>
       transactions.filter(
         (t) =>
+          !t.isBorrowEntry &&
           Boolean(t.timerEndsAt) &&
           !t.timerStoppedAt &&
           !t.timerAcknowledged &&
-          t.transactionStatus !== 'void'
+          t.transactionStatus !== 'void' &&
+          (!t.timerStartedAt || new Date(t.timerStartedAt).getTime() <= nowMs)
       ),
-    [transactions]
+    [transactions, nowMs]
   );
 
   const expiredSessions = timedSessions.filter(

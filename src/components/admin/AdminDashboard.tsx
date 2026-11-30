@@ -109,10 +109,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const pendingCount = transactions.filter((t) => t.transactionStatus === 'pending').length;
   const activeTimersCount = transactions.filter(
     (t) =>
+      !t.isBorrowEntry &&
       Boolean(t.timerEndsAt) &&
       !t.timerStoppedAt &&
       !t.timerAcknowledged &&
-      t.transactionStatus !== 'void'
+      t.transactionStatus !== 'void' &&
+      (!t.timerStartedAt || new Date(t.timerStartedAt).getTime() <= nowMs)
   ).length;
 
   const todayFormatted = new Date().toLocaleDateString('en-US', {

@@ -49,7 +49,7 @@ export function formatCountdownClock(secondsRemaining: number): string {
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-export function getManilaTodayDateString(): string {
+export function getManilaTodayDateString(baseDate: Date = new Date()): string {
   try {
     // en-CA formats YYYY-MM-DD cleanly
     return new Intl.DateTimeFormat('en-CA', {
@@ -57,8 +57,48 @@ export function getManilaTodayDateString(): string {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
-    }).format(new Date());
+    }).format(baseDate);
   } catch {
-    return new Date().toISOString().split('T')[0];
+    return baseDate.toISOString().split('T')[0];
   }
+}
+
+export function getManilaNowTimeString(baseDate: Date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Manila',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(baseDate);
+    const hour = parts.find((p) => p.type === 'hour')?.value || '00';
+    const minute = parts.find((p) => p.type === 'minute')?.value || '00';
+    return `${hour === '24' ? '00' : hour}:${minute}`;
+  } catch {
+    return `${String(baseDate.getHours()).padStart(2, '0')}:${String(baseDate.getMinutes()).padStart(2, '0')}`;
+  }
+}
+
+export function getManilaDateKeyFromIso(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return getManilaTodayDateString(d);
+}
+
+export function getManilaTimeHHmmFromIso(iso?: string | null): string {
+  if (!iso) return '09:00';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '09:00';
+  return getManilaNowTimeString(d);
+}
+
+export function manilaDateTimeToIso(dateStr: string, timeStr: string = '09:00'): string {
+  const cleanDate = (dateStr || getManilaTodayDateString()).trim();
+  const cleanTime = (timeStr || '09:00').trim().slice(0, 5);
+  const candidate = new Date(`${cleanDate}T${cleanTime}:00+08:00`);
+  if (!Number.isNaN(candidate.getTime())) {
+    return candidate.toISOString();
+  }
+  return new Date().toISOString();
 }
