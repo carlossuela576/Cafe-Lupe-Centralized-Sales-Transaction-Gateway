@@ -194,19 +194,24 @@ export const LoginView: React.FC<LoginViewProps> = ({
   return (
     <div className="min-h-[100dvh] flex flex-col md:flex-row bg-[#F7F7F7] text-[#1A1A1A] selection:bg-[#FFE27A] selection:text-[#1A1A1A]">
       {/* Left 50% Gold Brand Panel */}
-      <div className="md:w-1/2 bg-[#FFE27A] px-8 py-12 md:px-16 flex flex-col justify-between">
-        <div className="hidden md:block" />
+      <div className="relative overflow-hidden md:w-1/2 bg-[#FFE27A] px-6 py-9 sm:px-8 sm:py-12 md:px-16 flex flex-col justify-between">
+        <img
+          src="/assets/aistudio/cafelupeBackground_b4eb12a5.png"
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 w-full h-full object-cover object-center opacity-20 mix-blend-multiply pointer-events-none select-none"
+        />
 
-        <div className="max-w-md flex flex-col items-start gap-3">
+        <div className="relative z-10 w-full flex-1 flex items-center justify-center py-2 sm:py-0">
           <img
             src="/assets/aistudio/cafelupelogo_3e1124ea.png"
             alt="Cafe Lupe Antipolo logo"
-            className="w-[250px] sm:w-[292px] max-w-full h-auto object-contain block -ml-1 drop-shadow-[0_2px_8px_rgba(26,26,26,0.12)]"
+            className="w-[325px] sm:w-[380px] max-w-full h-auto object-contain block drop-shadow-[0_2px_8px_rgba(26,26,26,0.12)]"
           />
         </div>
 
         {/* Revision 004 Credentials Helper Drawer */}
-        <div className="mt-8 md:mt-0">
+        <div className="relative z-10 mt-6 sm:mt-8 md:mt-0">
           <button
             type="button"
             onClick={() => setShowCredsDrawer(!showCredsDrawer)}
