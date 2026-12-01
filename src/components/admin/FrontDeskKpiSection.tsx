@@ -77,14 +77,9 @@ export const FrontDeskTimerBoard: React.FC<FrontDeskTimerBoardProps> = ({
               <div className="w-8 h-8 rounded-xl bg-[#FF5252] text-[#1A1A1A] flex items-center justify-center">
                 <Bell className="w-4 h-4" />
               </div>
-              <div>
-                <h2 className="text-sm font-extrabold text-[#1A1A1A]">
-                  Timer Alert Cards ({maskText(expiredSessions.length, isPrivacyHidden)} expired)
-                </h2>
-                <p className="text-xs text-gray-500">
-                  Immediate Front-Desk attention required across timed outlets
-                </p>
-              </div>
+              <h2 className="text-sm font-extrabold text-[#1A1A1A]">
+                Timer Alert Cards ({maskText(expiredSessions.length, isPrivacyHidden)} expired)
+              </h2>
             </div>
           </div>
 
@@ -143,12 +138,7 @@ export const FrontDeskTimerBoard: React.FC<FrontDeskTimerBoardProps> = ({
             <div className="w-8 h-8 rounded-xl bg-[#FFE27A] text-[#1A1A1A] flex items-center justify-center">
               <Timer className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="text-sm font-extrabold text-[#1A1A1A]">Pending rolling timers</h2>
-              <p className="text-xs text-gray-500">
-                Live countdowns and scheduled end times across Pickleball, Billiards, Table Tennis, and KTV Rooms
-              </p>
-            </div>
+            <h2 className="text-sm font-extrabold text-[#1A1A1A]">Pending rolling timers</h2>
           </div>
           <div className="text-xs font-bold text-[#1A1A1A] tabular-nums">
             {maskText(rollingSessions.length, isPrivacyHidden)} active sessions
@@ -368,9 +358,6 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
             <div className="text-xl sm:text-2xl font-extrabold text-[#1A1A1A] tabular-nums">
               {maskText(formatPhp(analytics.pendingBalance), isPrivacyHidden)}
             </div>
-            <div className="text-[11px] text-gray-500 mt-1 tabular-nums">
-              {maskText(analytics.pendingCount, isPrivacyHidden)} pending receivables
-            </div>
           </div>
         </div>
 
@@ -379,9 +366,6 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
           <div className="mt-2">
             <div className="text-xl sm:text-2xl font-extrabold text-[#1A1A1A] tabular-nums">
               {maskText(`${analytics.collectionRate}%`, isPrivacyHidden)}
-            </div>
-            <div className="text-[11px] text-gray-500 mt-1 tabular-nums">
-              {maskText(analytics.paidCount, isPrivacyHidden)} settled tickets
             </div>
           </div>
         </div>
@@ -392,7 +376,6 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
             <div className="text-xl sm:text-2xl font-extrabold text-[#1A1A1A] tabular-nums">
               {maskText(formatPhp(analytics.avgTicket), isPrivacyHidden)}
             </div>
-            <div className="text-[11px] text-gray-500 mt-1">Across settled orders</div>
           </div>
         </div>
 
@@ -402,13 +385,6 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
             <div className="text-base sm:text-lg font-extrabold text-[#1A1A1A] truncate">
               {analytics.topOutlet.name}
             </div>
-            <div className="text-[11px] text-gray-500 mt-1 tabular-nums">
-              {maskText(
-                formatPhp(analytics.topOutlet.paid + analytics.topOutlet.pending),
-                isPrivacyHidden
-              )}{' '}
-              volume
-            </div>
           </div>
         </div>
       </div>
@@ -416,10 +392,7 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="bg-white rounded-2xl border border-gray-200/90 p-5 space-y-4">
           <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-extrabold text-[#1A1A1A]">Top outlets sales</h3>
-              <p className="text-xs text-gray-500">Paid &amp; active volume by outlet</p>
-            </div>
+            <h3 className="text-sm font-extrabold text-[#1A1A1A]">Top outlets sales</h3>
             <TrendingUp className="w-4 h-4 text-gray-400" />
           </div>
 
@@ -448,10 +421,7 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
         </div>
 
         <div className="bg-white rounded-2xl border border-gray-200/90 p-5 space-y-4">
-          <div>
-            <h3 className="text-sm font-extrabold text-[#1A1A1A]">Sales distribution</h3>
-            <p className="text-xs text-gray-500">Cash, QR Ph, pending &amp; void mix</p>
-          </div>
+          <h3 className="text-sm font-extrabold text-[#1A1A1A]">Sales distribution</h3>
 
           <div className="flex items-center gap-4">
             <svg viewBox="0 0 120 120" className="w-28 h-28 shrink-0 -rotate-90">
@@ -509,10 +479,7 @@ export const FrontDeskKpiGrid: React.FC<FrontDeskKpiGridProps> = ({
 
         <div className="bg-white rounded-2xl border border-gray-200/90 p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-extrabold text-[#1A1A1A]">7-day sales trend</h3>
-              <p className="text-xs text-gray-500">Settled vs. pending daily flow</p>
-            </div>
+            <h3 className="text-sm font-extrabold text-[#1A1A1A]">7-day sales trend</h3>
             <div className="flex items-center gap-3 text-[11px] text-gray-600">
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-0.5 bg-[#1A1A1A] inline-block" /> Paid

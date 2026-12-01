@@ -120,7 +120,6 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
   const isTimedOutlet = TIMED_OUTLET_SLUGS.includes(outlet.slug);
   const isSpaceManaged = SPACE_MANAGED_OUTLETS.includes(outlet.slug);
   const isSuperAdmin = user.role === 'admin';
-  const isFrontDeskUser = user.role === 'frontdesk';
 
   const loadData = () => {
     setTransactions(store.getTransactions(outlet.slug));
@@ -151,10 +150,6 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
   const pendingTransactions = transactions.filter((t) => t.transactionStatus === 'pending');
 
   const totalSales = paidTransactions.reduce((acc, t) => acc + t.totalAmount, 0);
-  const pendingAmount = pendingTransactions.reduce(
-    (acc, t) => acc + (t.balanceDue > 0 ? t.balanceDue : t.totalAmount),
-    0
-  );
 
   const expiredTimedTxs = transactions.filter(
     (t) =>
@@ -166,13 +161,6 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
       (!t.timerStartedAt || new Date(t.timerStartedAt).getTime() <= nowMs) &&
       new Date(t.timerEndsAt).getTime() <= nowMs
   );
-
-  const todayFormatted = new Date().toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
 
   const filteredTransactions = transactions.filter((t) => {
     const matchesStatus = statusFilter === 'all' || t.transactionStatus === statusFilter;
@@ -194,10 +182,20 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
     const created = store.getTransactionById(newTxId);
     if (!created) return;
 
-    if (arrangement === 'Pay Later' || outlet.slug === 'events') {
+    if (
+      arrangement === 'Pay Later' ||
+      arrangement === 'Reservation' ||
+      outlet.slug === 'events'
+    ) {
       showNotice(
         'info',
-        `${created.transactionID} saved as Pending (${outlet.slug === 'events' ? 'Event Contract' : 'Pay Later'}).`
+        `${created.transactionID} saved as Pending (${
+          outlet.slug === 'events'
+            ? 'Event Contract'
+            : arrangement === 'Reservation'
+            ? 'Reservation · Full amount due on settlement'
+            : 'Pay Later'
+        }).`
       );
       return;
     }
@@ -898,6 +896,7 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
         <OutletTransactionForm
           outlet={outlet}
           user={user}
+          scopedOutletSlug={outlet.slug}
           onSuccess={handleTransactionCreated}
           onCancel={() => setViewMode('main')}
         />
@@ -914,14 +913,6 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
               <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
                 {outlet.name}
               </h1>
-              <p className="text-xs text-gray-500 mt-0.5">
-                {todayFormatted} ·{' '}
-                {isSuperAdmin
-                  ? 'Super-Admin Live Outlet Session'
-                  : isFrontDeskUser
-                  ? 'Front-Desk Staff'
-                  : `${outlet.name} clerk`}
-              </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
               {headerExtra}
@@ -951,19 +942,10 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
             <StatTile
               label="Today's sales"
               value={formatSignedPhp(totalSales)}
-              sub={`${transactions.length} transactions`}
               isHighlight={true}
             />
-            <StatTile
-              label="Paid"
-              value={paidTransactions.length}
-              sub={`${formatSignedPhp(totalSales)} collected`}
-            />
-            <StatTile
-              label="Pending"
-              value={pendingTransactions.length}
-              sub={`₱${pendingAmount.toLocaleString()} balance`}
-            />
+            <StatTile label="Paid" value={paidTransactions.length} />
+            <StatTile label="Pending" value={pendingTransactions.length} />
             {renderOperationalTile()}
           </div>
 
@@ -978,7 +960,11 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
           {renderTransactionTable(filteredTransactions.slice(0, 8), false)}
 
           {/* Centralized Sync Calendar */}
-          <CentralizedCalendar currentUser={user} currentOutlet={outlet} />
+          <CentralizedCalendar
+            currentUser={user}
+            currentOutlet={outlet}
+            readOnly={outlet.slug === 'fnb'}
+          />
         </div>
       ) : activeNav === 'history' ? (
         <div className="space-y-6">
@@ -987,9 +973,6 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
               <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
                 Transaction history
               </h1>
-              <p className="text-xs text-gray-500 mt-0.5">
-                {todayFormatted} · {outlet.name}
-              </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
               {headerExtra}
@@ -1035,9 +1018,6 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
               <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
                 Void requests
               </h1>
-              <p className="text-xs text-gray-500 mt-0.5">
-                Pending-transaction deletion requests ({outlet.name}) · Paid records are immutable
-              </p>
             </div>
             {headerExtra}
           </div>
@@ -1089,7 +1069,8 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
       {initialCashDownTx && (
         <InitialDownPaymentCashModal
           transaction={initialCashDownTx}
-          defaultReceiver={user.name.split(' (')[0]}
+          defaultReceiver={user.name}
+          actorId={user.id}
           onConfirmed={(settled) => {
             setInitialCashDownTx(null);
             showNotice(
@@ -1110,7 +1091,8 @@ export const OutletWorkspace: React.FC<OutletWorkspaceProps> = ({
       {payBalanceTx && (
         <PayBalanceModal
           transaction={payBalanceTx}
-          defaultReceiver={user.name.split(' (')[0]}
+          defaultReceiver={user.name}
+          actorId={user.id}
           onClose={() => setPayBalanceTx(null)}
           onCashPaid={() => {
             loadData();

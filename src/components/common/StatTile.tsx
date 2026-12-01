@@ -3,14 +3,12 @@ import React from 'react';
 interface StatTileProps {
   label: string;
   value: string | number;
-  sub?: string;
   isHighlight?: boolean;
 }
 
 export const StatTile: React.FC<StatTileProps> = ({
   label,
   value,
-  sub,
   isHighlight = false,
 }) => {
   if (isHighlight) {
@@ -21,7 +19,6 @@ export const StatTile: React.FC<StatTileProps> = ({
           <div className="text-2xl sm:text-3xl font-extrabold tracking-tight tabular-nums text-[#1A1A1A]">
             {value}
           </div>
-          {sub && <div className="text-xs font-medium text-[#1A1A1A]/75 mt-1">{sub}</div>}
         </div>
       </div>
     );
@@ -34,7 +31,6 @@ export const StatTile: React.FC<StatTileProps> = ({
         <div className="text-2xl sm:text-3xl font-extrabold tracking-tight tabular-nums text-[#1A1A1A]">
           {value}
         </div>
-        {sub && <div className="text-xs font-medium text-gray-500 mt-1">{sub}</div>}
       </div>
     </div>
   );

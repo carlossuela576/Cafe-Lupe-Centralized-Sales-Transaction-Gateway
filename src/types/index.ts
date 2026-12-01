@@ -19,7 +19,7 @@ export interface User {
 }
 
 export type TransactionStatus = 'pending' | 'paid' | 'void';
-export type PaymentArrangement = 'Full Payment' | 'Down Payment' | 'Pay Later';
+export type PaymentArrangement = 'Full Payment' | 'Down Payment' | 'Pay Later' | 'Reservation';
 export type PaymentChannel = 'Cash' | 'QRPh';
 
 export type OutletSlug =

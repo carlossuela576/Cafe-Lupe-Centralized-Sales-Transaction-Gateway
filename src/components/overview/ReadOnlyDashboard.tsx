@@ -53,14 +53,9 @@ export const ReadOnlyDashboard: React.FC<ReadOnlyDashboardProps> = ({ currentUse
             alt="Cafe Lupe"
             className="h-9 w-auto object-contain"
           />
-          <div>
-            <h1 className="text-base font-extrabold text-[#1A1A1A] tracking-tight whitespace-nowrap">
-              General Staff Overview
-            </h1>
-            <p className="text-xs text-gray-500 whitespace-nowrap">
-              Read-only live operations monitor · Signed in as {currentUser.name}
-            </p>
-          </div>
+          <h1 className="text-base font-extrabold text-[#1A1A1A] tracking-tight whitespace-nowrap">
+            General Staff Overview
+          </h1>
         </div>
 
         <button
@@ -81,14 +76,9 @@ export const ReadOnlyDashboard: React.FC<ReadOnlyDashboardProps> = ({ currentUse
               <div className="w-8 h-8 rounded-xl bg-[#FFE27A] text-[#1A1A1A] flex items-center justify-center shrink-0">
                 <Timer className="w-4 h-4" />
               </div>
-              <div>
-                <h2 className="text-sm font-extrabold text-[#1A1A1A]">
-                  Pending rolling session timers
-                </h2>
-                <p className="text-xs text-gray-500">
-                  Remaining session countdown and Philippine Time (PHT) end timestamp
-                </p>
-              </div>
+              <h2 className="text-sm font-extrabold text-[#1A1A1A]">
+                Pending rolling session timers
+              </h2>
             </div>
             <span className="text-xs font-bold text-[#1A1A1A] tabular-nums">
               {rollingTimers.length} active

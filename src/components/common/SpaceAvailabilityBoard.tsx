@@ -44,9 +44,6 @@ export const SpaceAvailabilityBoard: React.FC<SpaceAvailabilityBoardProps> = ({
     {}
   );
 
-  const availableCount = units.filter((u) => u.status === 'available').length;
-  const occupiedCount = units.filter((u) => u.status === 'occupied').length;
-
   return (
     <section className="bg-white rounded-2xl border border-gray-200/90 p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -54,13 +51,7 @@ export const SpaceAvailabilityBoard: React.FC<SpaceAvailabilityBoardProps> = ({
           <div className="w-8 h-8 rounded-xl bg-[#FFE27A] text-[#1A1A1A] flex items-center justify-center shrink-0">
             <DoorOpen className="w-4 h-4" />
           </div>
-          <div>
-            <h2 className="text-sm font-extrabold text-[#1A1A1A]">{title}</h2>
-            <p className="text-xs text-gray-500">
-              {availableCount} available · {occupiedCount} occupied across{' '}
-              {Object.keys(grouped).length} outlet{Object.keys(grouped).length === 1 ? '' : 's'}
-            </p>
-          </div>
+          <h2 className="text-sm font-extrabold text-[#1A1A1A]">{title}</h2>
         </div>
       </div>
 

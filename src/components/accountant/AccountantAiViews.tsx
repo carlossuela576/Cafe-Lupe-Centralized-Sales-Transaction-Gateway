@@ -421,9 +421,6 @@ export const CashDepositValidationView: React.FC<{
           <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
             Cash Deposit Validation
           </h1>
-          <p className="text-xs text-gray-500 mt-0.5">
-            Validate daily cash collections per outlet against bank deposit slips, borrow deductions, and live variance
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -476,19 +473,11 @@ export const CashDepositValidationView: React.FC<{
               </span>
             )}
           </div>
-          <div className="text-[11px] text-[#1A1A1A]/75 mt-1 tabular-nums">
-            Gross sales: {formatPhp(originalSalesTotal)} · {outletScopedEntries.length} cash collections
-          </div>
         </div>
 
         <StatTile
           label="Reconciled Slip Amount"
           value={hasValidInput && parsedReconciledInput !== null ? formatPhp(parsedReconciledInput) : '—'}
-          sub={
-            extractedTotalFromAi > 0
-              ? `AI OCR extracted ${formatPhp(extractedTotalFromAi)} (editable)`
-              : 'Upload slip or enter cash count'
-          }
         />
 
         <div
@@ -515,15 +504,6 @@ export const CashDepositValidationView: React.FC<{
             }`}
           >
             {liveComparisonLabel}
-          </div>
-          <div className="text-[11px] text-gray-600 mt-1">
-            {liveStatus === 'balanced'
-              ? 'Reconciled input matches net fixed cash total'
-              : liveStatus === 'surplus'
-              ? 'Slip exceeds net fixed cash total'
-              : liveStatus === 'deficit'
-              ? 'Slip is short of net fixed cash total'
-              : 'Compare input against net cash total'}
           </div>
         </div>
       </div>
@@ -716,19 +696,8 @@ export const CashDepositValidationView: React.FC<{
         {/* Right Column: Cash Transactions Table + Multi-Attribute Search */}
         <div className="lg:col-span-7 bg-white rounded-2xl border border-gray-200/90 overflow-hidden flex flex-col">
           <div className="px-6 py-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-bold text-[#1A1A1A]">
-                Cash collections · {selectedOutletName} ({targetDate})
-              </div>
-              <div className="text-[11px] text-gray-500 tabular-nums">
-                Fixed Net: {formatPhp(fixedTotal)}
-                {activeBorrowedTotal > 0 ? (
-                  <span className="text-red-700 font-bold">
-                    {' '}
-                    (-{formatPhp(activeBorrowedTotal)} borrowed)
-                  </span>
-                ) : null}
-              </div>
+            <div className="text-sm font-bold text-[#1A1A1A]">
+              Cash collections · {selectedOutletName} ({targetDate})
             </div>
 
             <div className="relative">
@@ -965,9 +934,6 @@ export const FinancialAnalysisView: React.FC<{
           <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
             Revenue Analysis Dashboard
           </h1>
-          <p className="text-xs text-gray-500 mt-0.5">
-            Historical outlet analytics, AI executive briefing, and PDF report export
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1001,23 +967,19 @@ export const FinancialAnalysisView: React.FC<{
         <StatTile
           label="Total revenue"
           value={`₱${totalSales.toLocaleString()}`}
-          sub={`${scopedTxs.length} active records`}
           isHighlight={true}
         />
         <StatTile
           label="Cash collected"
           value={`₱${cashTotal.toLocaleString()}`}
-          sub="Walk-in & cash settlements"
         />
         <StatTile
           label="QR Ph collected"
           value={`₱${qrPhTotal.toLocaleString()}`}
-          sub="Digital instant settlements"
         />
         <StatTile
           label="Pending receivables"
           value={`₱${pendingSales.toLocaleString()}`}
-          sub="Open & down-payment balances"
         />
       </div>
 
@@ -1028,12 +990,7 @@ export const FinancialAnalysisView: React.FC<{
             <span className="w-8 h-8 rounded-xl bg-[#FFE27A] flex items-center justify-center">
               <Sparkles className="w-4 h-4 text-[#1A1A1A]" />
             </span>
-            <div>
-              <h2 className="text-sm font-bold text-[#1A1A1A]">AI Executive Summary</h2>
-              <p className="text-[11px] text-gray-500">
-                Concise narrative generated from live {period} financial metrics (included in PDF)
-              </p>
-            </div>
+            <h2 className="text-sm font-bold text-[#1A1A1A]">AI Executive Summary</h2>
           </div>
           <button
             type="button"
@@ -1255,9 +1212,6 @@ export const ForecastingView: React.FC<{
         <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
           Forecasting &amp; business action plan
         </h1>
-        <p className="text-xs text-gray-500 mt-0.5">
-          Per-outlet revenue forecast combining historical performance and external events
-        </p>
       </div>
 
       <form
@@ -1450,9 +1404,6 @@ export const DecisionAdvisorView: React.FC<{
         <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
           Decision analysis system
         </h1>
-        <p className="text-xs text-gray-500 mt-0.5">
-          AI Business Advisor grounded in Cafe Lupe financial analysis and outlet forecasts
-        </p>
       </div>
 
       <div className="flex flex-wrap gap-2">

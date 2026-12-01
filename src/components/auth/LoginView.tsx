@@ -378,12 +378,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
         {mode === 'overview_login' && (
           <div className="w-full max-w-md bg-white rounded-2xl p-7 sm:p-8 border border-gray-200/90">
-            <h2 className="text-xl font-extrabold text-[#1A1A1A] tracking-tight">
+            <h2 className="text-xl font-extrabold text-[#1A1A1A] tracking-tight mb-5">
               Overview Log-in
             </h2>
-            <p className="text-xs text-gray-500 mt-1 mb-5 leading-relaxed">
-              General read-only staff overview displaying live rolling timers, room/table availability, and centralized calendar.
-            </p>
 
             {error && (
               <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">

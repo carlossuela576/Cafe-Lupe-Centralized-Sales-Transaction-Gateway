@@ -106,7 +106,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     .filter((t) => t.transactionStatus === 'pending')
     .reduce((acc, t) => acc + (t.balanceDue > 0 ? t.balanceDue : t.totalAmount), 0);
 
-  const pendingCount = transactions.filter((t) => t.transactionStatus === 'pending').length;
   const activeTimersCount = transactions.filter(
     (t) =>
       !t.isBorrowEntry &&
@@ -116,13 +115,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       t.transactionStatus !== 'void' &&
       (!t.timerStartedAt || new Date(t.timerStartedAt).getTime() <= nowMs)
   ).length;
-
-  const todayFormatted = new Date().toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
 
   const filteredTransactions = transactions.filter((t) => {
     const matchesStatus = txStatusFilter === 'all' || t.transactionStatus === txStatusFilter;
@@ -242,9 +234,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
               Front-Desk operations
             </h1>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Merged outlets (incl. Gym) · {todayFormatted}
-            </p>
           </div>
 
           <FrontDeskTimerBoard
@@ -271,9 +260,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
                 Master Ledger
               </h1>
-              <p className="text-xs text-gray-500 mt-0.5">
-                Centralized sales analytics &amp; transactions across Cafe Lupe · {todayFormatted}
-              </p>
             </div>
 
             <button
@@ -297,18 +283,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <StatTile
               label="All outlets today"
               value={isPrivacyHidden ? '*****' : formatSignedPhp(totalGrossSales)}
-              sub={isPrivacyHidden ? '***** transactions' : `${transactions.length} transactions`}
               isHighlight={true}
             />
             <StatTile
               label="Pending balances"
               value={isPrivacyHidden ? '*****' : `₱${pendingBalancesTotal.toLocaleString()}`}
-              sub={isPrivacyHidden ? '***** open tickets' : `${pendingCount} open tickets`}
             />
             <StatTile
               label="Active timers"
               value={isPrivacyHidden ? '*****' : activeTimersCount}
-              sub="Timed arena & KTV sessions"
             />
           </div>
 

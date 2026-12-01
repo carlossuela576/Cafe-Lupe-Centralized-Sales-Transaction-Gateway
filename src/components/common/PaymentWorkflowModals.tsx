@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { MasterTransaction, PaymentChannel } from '../../types';
 import { isUpfrontTimedOutlet, store } from '../../db/store';
-import { Banknote, QrCode, AlertTriangle } from 'lucide-react';
+import { Banknote, QrCode, AlertTriangle, Lock } from 'lucide-react';
 
 interface InitialDownPaymentCashModalProps {
   transaction: MasterTransaction;
   defaultReceiver: string;
+  actorId?: string;
   onConfirmed: (settledAmount: number) => void;
   onCancelledAndVoided: (transactionId: string) => void;
 }
@@ -13,12 +14,11 @@ interface InitialDownPaymentCashModalProps {
 export const InitialDownPaymentCashModal: React.FC<InitialDownPaymentCashModalProps> = ({
   transaction,
   defaultReceiver,
+  actorId,
   onConfirmed,
   onCancelledAndVoided,
 }) => {
-  const [cashReceiver, setCashReceiver] = useState(
-    transaction.cashReceivedBy || defaultReceiver || transaction.employeeHandler
-  );
+  const lockedCashReceiver = defaultReceiver;
   const pendingInst = store.getPendingInstallment(transaction.transactionID);
   const downAmount = pendingInst?.amount ?? transaction.totalAmount;
   const remainingAfter = Math.max(0, Math.round((transaction.totalAmount - downAmount) * 100) / 100);
@@ -27,7 +27,11 @@ export const InitialDownPaymentCashModal: React.FC<InitialDownPaymentCashModalPr
 
   const handleConfirm = (e: React.FormEvent) => {
     e.preventDefault();
-    const res = store.confirmInitialDownPayment(transaction.transactionID, cashReceiver);
+    const res = store.confirmInitialDownPayment(
+      transaction.transactionID,
+      lockedCashReceiver,
+      actorId
+    );
     onConfirmed(res.settledAmount);
   };
 
@@ -76,15 +80,21 @@ export const InitialDownPaymentCashModal: React.FC<InitialDownPaymentCashModalPr
 
         <form onSubmit={handleConfirm} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-gray-600 mb-1">
-              Cash received by *
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-semibold text-gray-600">
+                Payment cash received by *
+              </label>
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-gray-500">
+                <Lock className="w-3 h-3" />
+                Locked to logged-in staff
+              </span>
+            </div>
             <input
               type="text"
-              value={cashReceiver}
-              onChange={(e) => setCashReceiver(e.target.value)}
-              placeholder="Staff full name"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] outline-none"
+              value={lockedCashReceiver}
+              readOnly
+              aria-readonly="true"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-100 text-xs font-semibold text-[#1A1A1A] cursor-not-allowed outline-none"
               required
             />
           </div>
@@ -122,6 +132,7 @@ export const InitialDownPaymentCashModal: React.FC<InitialDownPaymentCashModalPr
 interface PayBalanceModalProps {
   transaction: MasterTransaction;
   defaultReceiver: string;
+  actorId?: string;
   onClose: () => void;
   onCashPaid: () => void;
   onLaunchQrPh: (updatedTx: MasterTransaction) => void;
@@ -130,14 +141,13 @@ interface PayBalanceModalProps {
 export const PayBalanceModal: React.FC<PayBalanceModalProps> = ({
   transaction,
   defaultReceiver,
+  actorId,
   onClose,
   onCashPaid,
   onLaunchQrPh,
 }) => {
   const [selectedChannel, setSelectedChannel] = useState<PaymentChannel>(transaction.paymentChannel);
-  const [cashReceiver, setCashReceiver] = useState(
-    transaction.cashReceivedBy || defaultReceiver || transaction.employeeHandler
-  );
+  const lockedCashReceiver = defaultReceiver;
 
   const pendingInst = store.getPendingInstallment(transaction.transactionID);
   const isUnconfirmedInitDown =
@@ -154,7 +164,12 @@ export const PayBalanceModal: React.FC<PayBalanceModalProps> = ({
 
   const handleProceed = (e: React.FormEvent) => {
     e.preventDefault();
-    const res = store.payBalance(transaction.transactionID, selectedChannel, cashReceiver);
+    const res = store.payBalance(
+      transaction.transactionID,
+      selectedChannel,
+      lockedCashReceiver,
+      actorId
+    );
     if (!res.success) return;
 
     if (selectedChannel === 'QRPh' && res.transaction) {
@@ -237,15 +252,21 @@ export const PayBalanceModal: React.FC<PayBalanceModalProps> = ({
 
           {selectedChannel === 'Cash' && (
             <div>
-              <label className="block text-xs font-semibold text-gray-600 mb-1">
-                Payment cash received by *
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-gray-600">
+                  Payment cash received by *
+                </label>
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-gray-500">
+                  <Lock className="w-3 h-3" />
+                  Locked to logged-in staff
+                </span>
+              </div>
               <input
                 type="text"
-                value={cashReceiver}
-                onChange={(e) => setCashReceiver(e.target.value)}
-                placeholder="Staff full name"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] outline-none"
+                value={lockedCashReceiver}
+                readOnly
+                aria-readonly="true"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-100 text-xs font-semibold text-[#1A1A1A] cursor-not-allowed outline-none"
                 required
               />
             </div>

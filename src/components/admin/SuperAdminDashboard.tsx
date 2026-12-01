@@ -123,13 +123,6 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const pendingUsers = users.filter((u) => u.approvalStatus === 'pending');
   const pendingVoids = voidRequests.filter((v) => v.status === 'pending');
 
-  const todayFormatted = new Date().toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
-
   const filteredTransactions = transactions.filter((t) => {
     const matchesStatus = txStatusFilter === 'all' || t.transactionStatus === txStatusFilter;
     const matchesOutlet = txOutletFilter === 'all' || t.outletSlug === txOutletFilter;
@@ -289,32 +282,25 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
               Cafe Lupe Super-Admin
             </h1>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Executive overview across all {outlets.length} outlets · {todayFormatted}
-            </p>
           </div>
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <StatTile
               label="Total collected sales"
               value={formatSignedPhp(totalGrossSales)}
-              sub={`${transactions.length} ledger records`}
               isHighlight={true}
             />
             <StatTile
               label="Pending balances"
               value={`₱${pendingBalancesTotal.toLocaleString()}`}
-              sub={`${transactions.filter((t) => t.transactionStatus === 'pending').length} open tickets`}
             />
             <StatTile
               label="Pending approvals"
               value={pendingUsers.length + pendingVoids.length}
-              sub={`${pendingUsers.length} accounts · ${pendingVoids.length} voids`}
             />
             <StatTile
               label="Deposit slips"
               value={depositSlips.length}
-              sub="Uploaded by Accounting"
             />
           </div>
 
@@ -341,9 +327,6 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
               Master Ledger
             </h1>
-            <p className="text-xs text-gray-500 mt-0.5">
-              All outlets including Parking-Lot &amp; F&amp;B POS · Paid records are immutable
-            </p>
           </div>
 
           <FrontDeskKpiGrid transactions={transactions} outlets={outlets} isPrivacyHidden={false} />
@@ -501,9 +484,6 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
               Approvals &amp; access control
             </h1>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Approve or delete staff accounts and decide pending void requests
-            </p>
           </div>
 
           <div className="bg-white rounded-2xl border border-gray-200/90 overflow-hidden">
@@ -665,9 +645,6 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
                 Outlets &amp; Services
               </h1>
-              <p className="text-xs text-gray-500 mt-0.5">
-                Manage Cafe Lupe outlets and configure default service presets
-              </p>
             </div>
             <button
               type="button"
@@ -734,9 +711,6 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
               Cash deposit slips audit
             </h1>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Bank deposit slip images &amp; comparison records uploaded from Accounting
-            </p>
           </div>
 
           {depositSlips.length === 0 ? (

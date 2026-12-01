@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   Outlet,
+  OutletSlug,
   PaymentArrangement,
   PaymentChannel,
   User,
@@ -30,13 +31,14 @@ import {
   getManilaTodayDateString,
   manilaDateTimeToIso,
 } from '../../utils/timeFormat';
-import { AlertTriangle, Calendar, Clock, Check, FileDown } from 'lucide-react';
+import { AlertTriangle, Calendar, Clock, Check, FileDown, Lock } from 'lucide-react';
 
 interface OutletTransactionFormProps {
   outlet: Outlet;
   user: User;
   initialDate?: string;
   initialTime?: string;
+  scopedOutletSlug?: OutletSlug | null;
   onSuccess: (newTxId: string, channel: PaymentChannel, arrangement: PaymentArrangement) => void;
   onCancel: () => void;
 }
@@ -49,18 +51,6 @@ const SCHEDULE_PICKER_OUTLETS = new Set([
   'tabletennis',
   'parking',
 ]);
-
-const OUTLET_FORM_SUBTITLES: Record<string, string> = {
-  pickleball: 'Hourly court rental (₱150/pax/hr) · Upfront Full Payment required',
-  hostel: '12% VAT-inclusive room accommodations, no service charge',
-  gym: 'Annual membership, monthly bundles, combat coaching & self-train sessions',
-  pool: 'Complimentary for hotel guests; walk-ins ₱300 adult / ₱150 child',
-  ktv: 'Rooms 1–4 with hourly billing (₱1,000/hr) or consumable packages',
-  billiards: 'Hourly table rental · Upfront Full Payment required',
-  tabletennis: 'Upstairs ping-pong tables (₱250/hr) · Upfront Full Payment required',
-  parking: '₱50 (4 wheels), ₱30 (2 wheels), free for checked-in hotel guests',
-  events: 'Zero-amount contract booking synced to Centralized Calendar with downloadable PDF contract',
-};
 
 const HOSTEL_ROOM_RATES: Record<HostelRoomType, number> = {
   '2 Single Bed': 1680,
@@ -206,6 +196,7 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
   user,
   initialDate,
   initialTime,
+  scopedOutletSlug = null,
   onSuccess,
   onCancel,
 }) => {
@@ -227,7 +218,7 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
   const [paymentArrangement, setPaymentArrangement] = useState<PaymentArrangement>('Full Payment');
   const [downPaymentAmount, setDownPaymentAmount] = useState<number>(0);
   const [paymentChannel, setPaymentChannel] = useState<PaymentChannel>('QRPh');
-  const [cashReceivedBy, setCashReceivedBy] = useState<string>(user.name.split(' (')[0]);
+  const lockedCashReceiver = user.name;
   const [formError, setFormError] = useState<string | null>(null);
 
   // 1. Billiards
@@ -417,9 +408,13 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
     }
   }, [outlet.slug, availableUnits, court, billiardsPlace, ttTable, ktvRoom, roomType]);
 
-  // Enforce Full Payment when upfront locked
+  // Enforce Full Payment or Reservation on upfront timed outlets
   useEffect(() => {
-    if (isUpfrontLocked && paymentArrangement !== 'Full Payment') {
+    if (
+      isUpfrontLocked &&
+      paymentArrangement !== 'Full Payment' &&
+      paymentArrangement !== 'Reservation'
+    ) {
       setPaymentArrangement('Full Payment');
     }
   }, [isUpfrontLocked, paymentArrangement]);
@@ -612,10 +607,13 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
     outlet.slug === 'events' ? false : discountApplied
   );
 
+  const isDeferredArrangement =
+    paymentArrangement === 'Pay Later' || paymentArrangement === 'Reservation';
+
   const clampedDownPayment =
     paymentArrangement === 'Down Payment'
       ? Math.min(totalAmount, Math.max(0, downPaymentAmount))
-      : paymentArrangement === 'Pay Later'
+      : isDeferredArrangement
       ? 0
       : paymentChannel === 'Cash'
       ? totalAmount
@@ -624,7 +622,7 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
   const balanceDue = Math.max(0, Math.round((totalAmount - clampedDownPayment) * 100) / 100);
   const willBePaidImmediately =
     outlet.slug !== 'events' &&
-    paymentArrangement !== 'Pay Later' &&
+    !isDeferredArrangement &&
     (totalAmount === 0 ||
       (paymentChannel === 'Cash' && paymentArrangement === 'Full Payment' && !isUpfrontLocked));
 
@@ -664,6 +662,18 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
       return;
     }
 
+    const accessCheck = store.verifyOutletWriteAccess({
+      actorId: user.id,
+      actorRole: user.role,
+      actorOutletId: user.outletId,
+      targetOutletSlug: outlet.slug,
+      activeContextOutletSlug: scopedOutletSlug,
+    });
+    if (!accessCheck.allowed) {
+      setFormError(accessCheck.error || 'Access denied for this outlet.');
+      return;
+    }
+
     if (outlet.slug === 'events') {
       if (!contactPerson.trim() || !eventTitle.trim() || !mobileNumber.trim()) {
         setFormError('Contact Person, Event Title, and Mobile Number are required.');
@@ -674,35 +684,40 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
         return;
       }
 
-      const createdEventTx = store.createTransaction({
-        outletSlug: 'events',
-        outletName: outlet.name,
-        outletService: computed.serviceLabel,
-        customerName: contactPerson.trim(),
-        employeeHandler: user.name,
-        employeeId: user.id,
-        cashReceivedBy: null,
-        transactionAmount: 0,
-        discountApplied: false,
-        paymentArrangement: 'Pay Later',
-        paymentChannel: 'Cash',
-        childTableData: {
-          contactPerson: contactPerson.trim(),
-          pax: Math.max(1, eventPax),
-          mobileNumber: mobileNumber.trim(),
-          emailAddress: emailAddress.trim(),
-          eventTitle: eventTitle.trim(),
-          timeRangeStart,
-          timeRangeEnd,
-          specificTimeStart,
-          eventDate,
-          venue: eventVenue,
-          category: eventCategory,
-          fnbItems: parsedFnbItems,
-          fnbItemsRaw,
-        },
-      });
-      onSuccess(createdEventTx.transactionID, 'Cash', 'Pay Later');
+      try {
+        const createdEventTx = store.createTransaction({
+          outletSlug: 'events',
+          outletName: outlet.name,
+          outletService: computed.serviceLabel,
+          customerName: contactPerson.trim(),
+          employeeHandler: user.name,
+          employeeId: user.id,
+          cashReceivedBy: null,
+          transactionAmount: 0,
+          discountApplied: false,
+          paymentArrangement: 'Pay Later',
+          paymentChannel: 'Cash',
+          activeContextOutletSlug: scopedOutletSlug,
+          childTableData: {
+            contactPerson: contactPerson.trim(),
+            pax: Math.max(1, eventPax),
+            mobileNumber: mobileNumber.trim(),
+            emailAddress: emailAddress.trim(),
+            eventTitle: eventTitle.trim(),
+            timeRangeStart,
+            timeRangeEnd,
+            specificTimeStart,
+            eventDate,
+            venue: eventVenue,
+            category: eventCategory,
+            fnbItems: parsedFnbItems,
+            fnbItemsRaw,
+          },
+        });
+        onSuccess(createdEventTx.transactionID, 'Cash', 'Pay Later');
+      } catch (err: any) {
+        setFormError(err?.message || 'Unable to create event booking.');
+      }
       return;
     }
 
@@ -793,44 +808,53 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
     }
 
     const effectiveArrangement: PaymentArrangement = isUpfrontLocked
-      ? 'Full Payment'
+      ? paymentArrangement === 'Reservation'
+        ? 'Reservation'
+        : 'Full Payment'
       : paymentArrangement;
-    const deferCashSettlement = isUpfrontLocked && paymentChannel === 'Cash';
+    const isDeferredEffective =
+      effectiveArrangement === 'Pay Later' || effectiveArrangement === 'Reservation';
+    const deferCashSettlement =
+      isUpfrontLocked && effectiveArrangement === 'Full Payment' && paymentChannel === 'Cash';
 
-    const createdTx = store.createTransaction({
-      outletSlug: outlet.slug,
-      outletName: outlet.name,
-      outletService: computed.serviceLabel,
-      customerName:
-        outlet.slug === 'parking'
-          ? plateNumber.trim().toUpperCase() || 'Walk-in Vehicle'
-          : customerName.trim() || 'Walk-in Guest',
-      employeeHandler: user.name,
-      employeeId: user.id,
-      cashReceivedBy:
-        effectiveArrangement === 'Pay Later'
+    try {
+      const createdTx = store.createTransaction({
+        outletSlug: outlet.slug,
+        outletName: outlet.name,
+        outletService: computed.serviceLabel,
+        customerName:
+          outlet.slug === 'parking'
+            ? plateNumber.trim().toUpperCase() || 'Walk-in Vehicle'
+            : customerName.trim() || 'Walk-in Guest',
+        employeeHandler: user.name,
+        employeeId: user.id,
+        cashReceivedBy: isDeferredEffective
           ? null
           : paymentChannel === 'Cash'
-          ? cashReceivedBy.trim() || user.name
+          ? lockedCashReceiver
           : null,
-      transactionAmount: computed.sellingPrice,
-      discountApplied,
-      paymentArrangement: effectiveArrangement,
-      paymentChannel,
-      downPaymentAmount:
-        effectiveArrangement === 'Down Payment' ? clampedDownPayment : undefined,
-      deferCashSettlement,
-      hourlyRate: computed.hourlyRate,
-      timerDurationMinutes: isTimedOutlet ? Math.max(1, timerMinutes) : null,
-      scheduledAt: hasSchedulePicker
-        ? scheduledIso
-        : outlet.slug === 'gym'
-        ? manilaDateTimeToIso(membershipStart, initialTime || getManilaNowTimeString())
-        : undefined,
-      childTableData: childData,
-    });
+        transactionAmount: computed.sellingPrice,
+        discountApplied,
+        paymentArrangement: effectiveArrangement,
+        paymentChannel,
+        downPaymentAmount:
+          effectiveArrangement === 'Down Payment' ? clampedDownPayment : undefined,
+        deferCashSettlement,
+        hourlyRate: computed.hourlyRate,
+        timerDurationMinutes: isTimedOutlet ? Math.max(1, timerMinutes) : null,
+        scheduledAt: hasSchedulePicker
+          ? scheduledIso
+          : outlet.slug === 'gym'
+          ? manilaDateTimeToIso(membershipStart, initialTime || getManilaNowTimeString())
+          : undefined,
+        activeContextOutletSlug: scopedOutletSlug,
+        childTableData: childData,
+      });
 
-    onSuccess(createdTx.transactionID, paymentChannel, effectiveArrangement);
+      onSuccess(createdTx.transactionID, paymentChannel, effectiveArrangement);
+    } catch (err: any) {
+      setFormError(err?.message || 'Unable to save transaction.');
+    }
   };
 
   return (
@@ -841,9 +865,6 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
           <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
             {outlet.slug === 'events' ? 'Book event & location contract' : 'Create transaction'}
           </h1>
-          <p className="text-xs text-gray-500 mt-0.5">
-            {OUTLET_FORM_SUBTITLES[outlet.slug] || `New ${outlet.name} transaction`}
-          </p>
         </div>
         <button
           type="button"
@@ -1931,8 +1952,28 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
                     Payment arrangement
                   </label>
                   {isUpfrontLocked ? (
-                    <div className="px-3.5 py-2 rounded-xl bg-[#FFE27A]/50 border border-[#1A1A1A]/15 text-xs font-bold text-[#1A1A1A]">
-                      Full Payment (Upfront Settlement Locked)
+                    <div className="space-y-1.5">
+                      <div className="inline-flex flex-wrap p-1 bg-gray-100 rounded-xl gap-1 w-full sm:w-auto">
+                        {(['Full Payment', 'Reservation'] as PaymentArrangement[]).map((arr) => (
+                          <button
+                            key={arr}
+                            type="button"
+                            onClick={() => setPaymentArrangement(arr)}
+                            className={`flex-1 sm:flex-initial px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                              paymentArrangement === arr
+                                ? 'bg-white text-[#1A1A1A] shadow-2xs'
+                                : 'text-gray-600'
+                            }`}
+                          >
+                            {arr}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-gray-500">
+                        {paymentArrangement === 'Reservation'
+                          ? 'Saves as Pending for the full amount; settle via Pay Balance on the scheduled date.'
+                          : 'Settles full amount immediately via QR Ph or Cash.'}
+                      </p>
                     </div>
                   ) : (
                     <div className="inline-flex flex-wrap p-1 bg-gray-100 rounded-xl gap-1 w-full sm:w-auto">
@@ -1995,48 +2036,62 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
 
               {/* Payment Channel & Cash Received By */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1.5">
-                    Payment channel
-                  </label>
-                  <div className="inline-flex p-1 bg-gray-100 rounded-xl gap-1 w-full sm:w-auto">
-                    <button
-                      type="button"
-                      onClick={() => setPaymentChannel('QRPh')}
-                      className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        paymentChannel === 'QRPh'
-                          ? 'bg-white text-[#1A1A1A] shadow-2xs'
-                          : 'text-gray-600'
-                      }`}
-                    >
-                      QR Ph
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPaymentChannel('Cash')}
-                      className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        paymentChannel === 'Cash'
-                          ? 'bg-white text-[#1A1A1A] shadow-2xs'
-                          : 'text-gray-600'
-                      }`}
-                    >
-                      Cash
-                    </button>
-                  </div>
-                </div>
-
-                {paymentChannel === 'Cash' && paymentArrangement !== 'Pay Later' ? (
+                {!isDeferredArrangement ? (
                   <div>
                     <label className="block text-xs font-semibold text-gray-600 mb-1.5">
-                      Payment cash received by *
+                      Payment channel
                     </label>
+                    <div className="inline-flex p-1 bg-gray-100 rounded-xl gap-1 w-full sm:w-auto">
+                      <button
+                        type="button"
+                        onClick={() => setPaymentChannel('QRPh')}
+                        className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                          paymentChannel === 'QRPh'
+                            ? 'bg-white text-[#1A1A1A] shadow-2xs'
+                            : 'text-gray-600'
+                        }`}
+                      >
+                        QR Ph
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPaymentChannel('Cash')}
+                        className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                          paymentChannel === 'Cash'
+                            ? 'bg-white text-[#1A1A1A] shadow-2xs'
+                            : 'text-gray-600'
+                        }`}
+                      >
+                        Cash
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-[#FFE27A]/35 border border-[#1A1A1A]/15 text-xs text-[#1A1A1A] flex flex-col justify-center">
+                    <div className="font-bold">Deferred Full-Amount Settlement</div>
+                    <div className="text-[11px] text-gray-600 mt-0.5">
+                      Payment channel (QR Ph or Cash) is chosen later during Pay Balance settlement.
+                    </div>
+                  </div>
+                )}
+
+                {paymentChannel === 'Cash' && !isDeferredArrangement ? (
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <label className="block text-xs font-semibold text-gray-600">
+                        Payment cash received by *
+                      </label>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-gray-500">
+                        <Lock className="w-3 h-3" />
+                        Locked to logged-in staff
+                      </span>
+                    </div>
                     <input
                       type="text"
-                      value={cashReceivedBy}
-                      onChange={(e) => setCashReceivedBy(e.target.value)}
-                      placeholder="Staff full name"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs text-[#1A1A1A] outline-none focus:border-[#1A1A1A]"
-                      required
+                      value={lockedCashReceiver}
+                      readOnly
+                      aria-readonly="true"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-100 text-xs font-semibold text-[#1A1A1A] outline-none cursor-not-allowed"
                     />
                   </div>
                 ) : (
@@ -2056,7 +2111,7 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
 
               {/* Date/Time & Selling Price Row */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                {paymentChannel === 'Cash' && paymentArrangement !== 'Pay Later' && (
+                {paymentChannel === 'Cash' && !isDeferredArrangement && (
                   <div>
                     <label className="block text-xs font-semibold text-gray-600 mb-1.5">
                       Date &amp; time (auto)
@@ -2149,11 +2204,11 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
 
             {outlet.slug !== 'events' &&
               paymentChannel === 'Cash' &&
-              paymentArrangement !== 'Pay Later' && (
+              !isDeferredArrangement && (
                 <div className="flex items-center justify-between">
                   <span className="text-gray-600">Cash received by</span>
                   <span className="font-medium text-gray-800 truncate max-w-[160px]">
-                    {cashReceivedBy || '—'}
+                    {lockedCashReceiver}
                   </span>
                 </div>
               )}
@@ -2187,6 +2242,8 @@ export const OutletTransactionForm: React.FC<OutletTransactionFormProps> = ({
             <div className="text-[11px] font-semibold text-[#1A1A1A]/75 mt-1">
               {outlet.slug === 'events'
                 ? 'Zero-amount contract · syncs to Centralized Calendar'
+                : paymentArrangement === 'Reservation'
+                ? 'Reservation · Pending (Full amount due on settlement)'
                 : paymentArrangement === 'Pay Later'
                 ? 'Pay Later · Marked Pending (₱0.00 upfront)'
                 : isUpfrontLocked

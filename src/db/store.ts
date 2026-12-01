@@ -7,6 +7,7 @@
 
 import {
   User,
+  UserRole,
   Outlet,
   ServicePreset,
   MasterTransaction,
@@ -386,6 +387,122 @@ export class CafeLupeStore {
     return this.outlets.find((o) => o.slug === slug);
   }
 
+  /**
+   * Role-based & outlet-scoped write authorization (enforced at UI and store layers).
+   * - Only Admin & Reservations can create/manage transactions across any bookable outlet.
+   * - Front-Desk (top-level) is scoped strictly to merged Front-Desk outlets (incl. Gym, excl. Parking & F&B).
+   * - Any user inside a specific outlet workspace (activeContextOutletSlug) is locked strictly to that outlet.
+   * - Standalone Staff are locked strictly to their assigned outlet.
+   * - Accountant has read-only access for outlet transactions & calendar bookings.
+   */
+  public verifyOutletWriteAccess(params: {
+    actorId?: string;
+    actorRole?: UserRole;
+    actorOutletId?: string | null;
+    targetOutletSlug: OutletSlug;
+    activeContextOutletSlug?: OutletSlug | null;
+  }): { allowed: boolean; error?: string } {
+    this.syncUsersFromStorage();
+    const actor = params.actorId ? this.users.find((u) => u.id === params.actorId) : undefined;
+    const role = actor?.role ?? params.actorRole;
+    const outletId = actor ? actor.outletId : params.actorOutletId;
+
+    if (!role) {
+      return { allowed: false, error: 'Access denied: A verified staff session is required.' };
+    }
+
+    if (role === 'accountant') {
+      return {
+        allowed: false,
+        error: 'Access denied: Accountant accounts are read-only for outlet transactions and calendar bookings.',
+      };
+    }
+
+    if (params.activeContextOutletSlug && params.targetOutletSlug !== params.activeContextOutletSlug) {
+      const ctxOutlet = this.getOutletBySlug(params.activeContextOutletSlug);
+      return {
+        allowed: false,
+        error: `Access denied: This workspace is locked to ${ctxOutlet?.name || params.activeContextOutletSlug} and cannot modify other outlets.`,
+      };
+    }
+
+    if (role === 'admin' || role === 'reservations') {
+      return { allowed: true };
+    }
+
+    if (role === 'frontdesk') {
+      const isMergedFrontDeskOutlet = this.getFrontDeskOutlets().some(
+        (o) => o.slug === params.targetOutletSlug
+      );
+      if (!isMergedFrontDeskOutlet) {
+        return {
+          allowed: false,
+          error:
+            'Access denied: Front-Desk can only create or manage transactions for merged Front-Desk outlets (excluding Parking Lot and F&B POS).',
+        };
+      }
+      return { allowed: true };
+    }
+
+    // Standalone 'staff' role
+    const assignedOutlet = outletId ? this.outlets.find((o) => o.id === outletId) : undefined;
+    if (!assignedOutlet || assignedOutlet.slug !== params.targetOutletSlug) {
+      return {
+        allowed: false,
+        error: `Access denied: Your account can only create or manage transactions for ${
+          assignedOutlet?.name || 'your assigned outlet'
+        }.`,
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  public getPermittedBookableOutlets(user: User, currentOutlet?: Outlet | null): Outlet[] {
+    if (user.role === 'accountant') return [];
+
+    if (currentOutlet) {
+      if (currentOutlet.slug === 'fnb') return [];
+      const check = this.verifyOutletWriteAccess({
+        actorId: user.id,
+        actorRole: user.role,
+        actorOutletId: user.outletId,
+        targetOutletSlug: currentOutlet.slug,
+        activeContextOutletSlug: currentOutlet.slug,
+      });
+      return check.allowed && currentOutlet.isActive ? [currentOutlet] : [];
+    }
+
+    const bookablePool = this.outlets.filter(
+      (o) => o.isActive && o.slug !== 'fnb' && (o.slug as string) !== 'reservations'
+    );
+
+    if (user.role === 'admin' || user.role === 'reservations') {
+      return bookablePool;
+    }
+
+    if (user.role === 'frontdesk') {
+      const mergedSlugs = new Set(this.getFrontDeskOutlets().map((o) => o.slug));
+      return bookablePool.filter((o) => mergedSlugs.has(o.slug));
+    }
+
+    return bookablePool.filter((o) => o.id === user.outletId);
+  }
+
+  public canUserManageCalendarEvent(
+    user: User,
+    eventOutletSlug: OutletSlug,
+    currentOutlet?: Outlet | null
+  ): boolean {
+    return this.verifyOutletWriteAccess({
+      actorId: user.id,
+      actorRole: user.role,
+      actorOutletId: user.outletId,
+      targetOutletSlug: eventOutletSlug,
+      activeContextOutletSlug: currentOutlet?.slug ?? null,
+    }).allowed;
+  }
+
   public getServices(outletId?: string): ServicePreset[] {
     if (!outletId) return [...this.services];
     return this.services.filter((s) => s.outletId === outletId && s.isActive);
@@ -751,8 +868,18 @@ export class CafeLupeStore {
     hourlyRate?: number | null;
     timerDurationMinutes?: number | null;
     scheduledAt?: string | null;
+    activeContextOutletSlug?: OutletSlug | null;
     childTableData: Record<string, any>;
   }): MasterTransaction {
+    const accessCheck = this.verifyOutletWriteAccess({
+      actorId: params.employeeId,
+      targetOutletSlug: params.outletSlug,
+      activeContextOutletSlug: params.activeContextOutletSlug ?? null,
+    });
+    if (!accessCheck.allowed) {
+      throw new Error(accessCheck.error || 'Access denied for target outlet.');
+    }
+
     const count = this.transactions.length + 1;
     const year = new Date().getFullYear();
     const transactionID = `TRX-${year}-${String(count).padStart(4, '0')}`;
@@ -771,7 +898,12 @@ export class CafeLupeStore {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const isPayLater = params.paymentArrangement === 'Pay Later';
-    const isDownPaymentFlow = params.paymentArrangement === 'Down Payment' && totalAmount > 0;
+    const isDeferredReservation = params.paymentArrangement === 'Reservation';
+    const isDeferredSettlement = isPayLater || isDeferredReservation;
+    const isDownPaymentFlow =
+      params.paymentArrangement === 'Down Payment' &&
+      totalAmount > 0 &&
+      !isUpfrontTimedOutlet(params.outletSlug);
     const isEventsBooking = params.outletSlug === 'events' && totalAmount === 0;
 
     // Resolve Manila schedule timestamp (> submitNow + 5 mins = future reservation)
@@ -801,7 +933,7 @@ export class CafeLupeStore {
       : totalAmount;
 
     const isPaidNow =
-      !isPayLater &&
+      !isDeferredSettlement &&
       !isEventsBooking &&
       !isDownPaymentFlow &&
       (totalAmount === 0 || (params.paymentChannel === 'Cash' && !params.deferCashSettlement));
@@ -811,7 +943,7 @@ export class CafeLupeStore {
     const initialStatus: TransactionStatus = isPaidNow ? 'paid' : 'pending';
     const paidAt = isPaidNow ? nowIso : null;
     const qrToken =
-      params.paymentChannel === 'QRPh' && !isPaidNow && !isPayLater
+      params.paymentChannel === 'QRPh' && !isPaidNow && !isDeferredSettlement
         ? `QRPH-${year}-${params.outletSlug.toUpperCase()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`
         : null;
 
@@ -1003,9 +1135,12 @@ export class CafeLupeStore {
         break;
     }
 
+    // Immutable cash receiver locked to authenticated logged-in user's full name
+    const actorUser = this.users.find((u) => u.id === params.employeeId);
+    const immutableHandlerName = actorUser?.name || params.employeeHandler;
     const resolvedReceiver =
-      params.paymentChannel === 'Cash' && !isPayLater
-        ? params.cashReceivedBy || params.employeeHandler
+      params.paymentChannel === 'Cash' && !isDeferredSettlement && !isEventsBooking
+        ? immutableHandlerName
         : null;
 
     const newTx: MasterTransaction = {
@@ -1014,7 +1149,7 @@ export class CafeLupeStore {
       outletSlug: params.outletSlug,
       outletService: params.outletService,
       customerName: params.customerName,
-      employeeHandler: params.employeeHandler,
+      employeeHandler: immutableHandlerName,
       employeeId: params.employeeId,
       cashReceivedBy: resolvedReceiver,
       transactionAmount: round2(params.transactionAmount),
@@ -1026,7 +1161,7 @@ export class CafeLupeStore {
       transactionStatus: initialStatus,
       transactionDateTime: nowIso,
       scheduledAt: effectiveScheduledAt,
-      isReservation: isFutureReservation || isEventsBooking,
+      isReservation: isFutureReservation || isEventsBooking || isDeferredReservation,
       paymentArrangement: params.paymentArrangement,
       paymentChannel: params.paymentChannel,
       initialPaymentMode: params.paymentChannel,
@@ -1046,8 +1181,8 @@ export class CafeLupeStore {
 
     this.transactions.unshift(newTx);
 
-    // Auto-create linked CalendarEventRecord for future non-events reservations (events already inserted above)
-    if (isFutureReservation && params.outletSlug !== 'events') {
+    // Auto-create linked CalendarEventRecord for future or deferred Reservation bookings (events already inserted above)
+    if ((isFutureReservation || isDeferredReservation) && params.outletSlug !== 'events') {
       let calStart = effectiveScheduledAt;
       let calEnd: string | null = timerEndsAt
         ? timerEndsAt
@@ -1072,16 +1207,18 @@ export class CafeLupeStore {
         start: calStart,
         end: calEnd,
         allDay: false,
-        notes: `${params.paymentArrangement} · ${params.paymentChannel} · ${transactionID}`,
+        notes: isDeferredReservation
+          ? `Reservation · Full Amount Due Later · ${transactionID}`
+          : `${params.paymentArrangement} · ${params.paymentChannel} · ${transactionID}`,
         status: 'scheduled',
         linkedTransactionId: transactionID,
-        createdBy: params.employeeHandler,
+        createdBy: immutableHandlerName,
         createdAt: nowIso,
       });
     }
 
     const initialInstallmentId = `inst-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    if (totalAmount > 0 && !isPayLater) {
+    if (totalAmount > 0 && !isDeferredSettlement) {
       this.installments.unshift({
         installmentID: initialInstallmentId,
         transactionId: transactionID,
@@ -1120,7 +1257,8 @@ export class CafeLupeStore {
    */
   public confirmInitialDownPayment(
     transactionId: string,
-    cashReceivedBy?: string
+    cashReceivedBy?: string,
+    actorId?: string
   ): { success: boolean; transaction?: MasterTransaction; settledAmount: number } {
     const tx = this.getTransactionById(transactionId);
     if (!tx) return { success: false, settledAmount: 0 };
@@ -1131,9 +1269,11 @@ export class CafeLupeStore {
     if (!pendingInit) return { success: false, settledAmount: 0 };
 
     const nowIso = new Date().toISOString();
+    this.syncUsersFromStorage();
+    const actorUser = actorId ? this.users.find((u) => u.id === actorId) : undefined;
     const receiver =
       pendingInit.paymentChannel === 'Cash'
-        ? cashReceivedBy?.trim() || pendingInit.cashReceivedBy || tx.cashReceivedBy || tx.employeeHandler
+        ? actorUser?.name || cashReceivedBy?.trim() || pendingInit.cashReceivedBy || tx.cashReceivedBy || tx.employeeHandler
         : tx.cashReceivedBy;
 
     this.installments = this.installments.map((inst) =>
@@ -1224,7 +1364,8 @@ export class CafeLupeStore {
   public payBalance(
     transactionId: string,
     channel: PaymentChannel,
-    cashReceivedBy?: string
+    cashReceivedBy?: string,
+    actorId?: string
   ): { success: boolean; transaction?: MasterTransaction; installment?: PaymentInstallment } {
     const tx = this.getTransactionById(transactionId);
     if (!tx) return { success: false };
@@ -1246,7 +1387,9 @@ export class CafeLupeStore {
       : tx.totalAmount;
 
     if (channel === 'Cash') {
-      const receiver = cashReceivedBy?.trim() || tx.cashReceivedBy || tx.employeeHandler;
+      this.syncUsersFromStorage();
+      const actorUser = actorId ? this.users.find((u) => u.id === actorId) : undefined;
+      const receiver = actorUser?.name || cashReceivedBy?.trim() || tx.cashReceivedBy || tx.employeeHandler;
 
       if (isUnconfirmedInitialDown && pendingInit) {
         this.installments = this.installments.map((i) =>
@@ -1254,7 +1397,7 @@ export class CafeLupeStore {
             ? { ...i, paymentChannel: 'Cash', cashReceivedBy: receiver }
             : i
         );
-        const res = this.confirmInitialDownPayment(transactionId, receiver);
+        const res = this.confirmInitialDownPayment(transactionId, receiver, actorId);
         return { success: res.success, transaction: res.transaction };
       }
 
@@ -1911,7 +2054,24 @@ export class CafeLupeStore {
     notes?: string;
     linkedTransactionId?: string | null;
     createdBy: string;
+    actorId?: string;
+    actorRole?: UserRole;
+    actorOutletId?: string | null;
+    activeContextOutletSlug?: OutletSlug | null;
   }): CalendarEventRecord {
+    if (input.actorId || input.actorRole) {
+      const accessCheck = this.verifyOutletWriteAccess({
+        actorId: input.actorId,
+        actorRole: input.actorRole,
+        actorOutletId: input.actorOutletId,
+        targetOutletSlug: input.outletSlug,
+        activeContextOutletSlug: input.activeContextOutletSlug ?? null,
+      });
+      if (!accessCheck.allowed) {
+        throw new Error(accessCheck.error || 'Access denied for target outlet calendar.');
+      }
+    }
+
     const entry: CalendarEventRecord = {
       calendarID: `cal-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       outletSlug: input.outletSlug,
@@ -1953,6 +2113,10 @@ export class CafeLupeStore {
     calendarID?: string;
     transactionId?: string;
     actorName: string;
+    actorId?: string;
+    actorRole?: UserRole;
+    actorOutletId?: string | null;
+    activeContextOutletSlug?: OutletSlug | null;
   }): { success: boolean; error?: string } {
     const calEv = params.calendarID
       ? this.calendarEvents.find((ev) => ev.calendarID === params.calendarID)
@@ -1961,6 +2125,22 @@ export class CafeLupeStore {
       : undefined;
 
     const linkedTxId = params.transactionId || calEv?.linkedTransactionId || undefined;
+    const txForAuth = linkedTxId ? this.getTransactionById(linkedTxId) : undefined;
+    const targetOutletSlug = (txForAuth?.outletSlug || calEv?.outletSlug) as OutletSlug | undefined;
+
+    if (targetOutletSlug && (params.actorId || params.actorRole)) {
+      const accessCheck = this.verifyOutletWriteAccess({
+        actorId: params.actorId,
+        actorRole: params.actorRole,
+        actorOutletId: params.actorOutletId,
+        targetOutletSlug,
+        activeContextOutletSlug: params.activeContextOutletSlug ?? null,
+      });
+      if (!accessCheck.allowed) {
+        return { success: false, error: accessCheck.error };
+      }
+    }
+
     if (linkedTxId) {
       const tx = this.getTransactionById(linkedTxId);
       if (tx) {
@@ -1996,6 +2176,10 @@ export class CafeLupeStore {
     newDate: string;
     newStartTime: string;
     actorName: string;
+    actorId?: string;
+    actorRole?: UserRole;
+    actorOutletId?: string | null;
+    activeContextOutletSlug?: OutletSlug | null;
   }): { success: boolean; error?: string } {
     const calEv = params.calendarID
       ? this.calendarEvents.find((ev) => ev.calendarID === params.calendarID)
@@ -2010,6 +2194,19 @@ export class CafeLupeStore {
     }
 
     const outletSlug = (tx?.outletSlug || calEv?.outletSlug || 'custom') as OutletSlug;
+    if (params.actorId || params.actorRole) {
+      const accessCheck = this.verifyOutletWriteAccess({
+        actorId: params.actorId,
+        actorRole: params.actorRole,
+        actorOutletId: params.actorOutletId,
+        targetOutletSlug: outletSlug,
+        activeContextOutletSlug: params.activeContextOutletSlug ?? null,
+      });
+      if (!accessCheck.allowed) {
+        return { success: false, error: accessCheck.error };
+      }
+    }
+
     const newStartIso = manilaDateTimeToIso(params.newDate, params.newStartTime);
     const newStartMs = new Date(newStartIso).getTime();
     if (Number.isNaN(newStartMs)) {
@@ -2225,7 +2422,7 @@ CREATE TABLE IF NOT EXISTS \`transactions\` (
   \`transactionDateTime\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   \`scheduled_at\` DATETIME NULL,
   \`is_reservation\` TINYINT(1) NOT NULL DEFAULT 0,
-  \`paymentArrangement\` ENUM('Full Payment', 'Down Payment', 'Pay Later') NOT NULL,
+  \`paymentArrangement\` ENUM('Full Payment', 'Down Payment', 'Pay Later', 'Reservation') NOT NULL,
   \`paymentChannel\` ENUM('Cash', 'QRPh') NOT NULL,
   \`initial_payment_mode\` ENUM('Cash', 'QRPh') NULL,
   \`balance_payment_mode\` ENUM('Cash', 'QRPh') NULL,

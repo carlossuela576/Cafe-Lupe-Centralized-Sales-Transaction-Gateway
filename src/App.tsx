@@ -154,13 +154,13 @@ export default function App() {
   const isMultiOutletSwitcherRole =
     currentUser.role === 'admin' || currentUser.role === 'frontdesk';
 
-  const switchedOutlet =
-    isMultiOutletSwitcherRole && activeOutletSlug
-      ? store.getOutletBySlug(activeOutletSlug)
-      : null;
-
   const switcherOutlets =
     currentUser.role === 'admin' ? allOutlets : frontDeskOutlets;
+
+  const switchedOutlet =
+    isMultiOutletSwitcherRole && activeOutletSlug
+      ? switcherOutlets.find((o) => o.slug === activeOutletSlug) || null
+      : null;
 
   const sidebarOutletSelector =
     isMultiOutletSwitcherRole && switchedOutlet ? (

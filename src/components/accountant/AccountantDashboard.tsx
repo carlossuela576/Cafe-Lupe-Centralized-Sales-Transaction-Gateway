@@ -181,13 +181,6 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
   const pendingVoids = voidRequests.filter((v) => v.status === 'pending');
   const activeBorrows = borrowRecords.filter((b) => b.status === 'active');
 
-  const todayFormatted = new Date().toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
-
   const outletBars = outlets.map((o) => {
     const oTx = filteredByTime.filter(
       (t) => t.outletSlug === o.slug && t.transactionStatus !== 'void'
@@ -403,9 +396,6 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
               <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
                 Accountant Dashboard
               </h1>
-              <p className="text-xs text-gray-500 mt-0.5">
-                All outlets · {todayFormatted} · Immutable transaction audit &amp; Master Ledger
-              </p>
             </div>
 
             <div className="flex items-center gap-2">
@@ -433,18 +423,15 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
             <StatTile
               label="Total sales"
               value={`₱${totalSales.toLocaleString()}`}
-              sub={`${filteredByTime.length} transactions`}
               isHighlight={true}
             />
             <StatTile
               label="Paid"
               value={`₱${paidSales.toLocaleString()}`}
-              sub={`${paidItems.length} transactions`}
             />
             <StatTile
               label="Pending"
               value={`₱${pendingSales.toLocaleString()}`}
-              sub={`${pendingItems.length} transactions`}
             />
           </div>
 
@@ -524,13 +511,8 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
           {/* Master Ledger Section (Directly in Accountant Dashboard) */}
           <div className="bg-white rounded-2xl border border-gray-200/90 overflow-hidden">
             <div className="p-4 sm:px-6 border-b border-gray-100 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-              <div>
-                <div className="text-sm font-bold text-[#1A1A1A]">
-                  Master Ledger ({ledgerRows.length})
-                </div>
-                <div className="text-[11px] text-gray-500">
-                  Read-only central ledger across all outlets · Borrowed cash rows support one-click Reimburse
-                </div>
+              <div className="text-sm font-bold text-[#1A1A1A]">
+                Master Ledger ({ledgerRows.length})
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -706,7 +688,7 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
             </div>
           </div>
 
-          <CentralizedCalendar currentUser={user} />
+          <CentralizedCalendar currentUser={user} readOnly={true} />
         </div>
       )}
 
@@ -718,9 +700,6 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
               <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
                 Cash Payment Confirmation
               </h1>
-              <p className="text-xs text-gray-500 mt-0.5">
-                Audit staff cash receipts, manage live cash on hand, and mark deposited bank batches ({pendingCashItems.length} pending audit)
-              </p>
             </div>
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-2.5 pointer-events-none" />
@@ -741,15 +720,11 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
                 minimumFractionDigits: 2,
                 maximumFractionDigits: 2,
               })}`}
-              sub="Confirmed cash minus active borrows (excludes Deposited)"
               isHighlight={true}
             />
             <StatTile
               label="Pending Cash Audit"
               value={pendingCashItems.length}
-              sub={`₱${pendingCashItems
-                .reduce((s, c) => s + c.amount, 0)
-                .toLocaleString('en-PH', { minimumFractionDigits: 2 })} awaiting confirmation`}
             />
             <StatTile
               label="Deposited to Bank"
@@ -757,9 +732,6 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
                 .filter((c) => c.status === 'deposited')
                 .reduce((s, c) => s + c.amount, 0)
                 .toLocaleString('en-PH', { minimumFractionDigits: 2 })}`}
-              sub={`${
-                cashConfirmations.filter((c) => c.status === 'deposited').length
-              } entries permanently removed from cash on hand`}
             />
           </div>
 
@@ -862,9 +834,6 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
             <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
               Approvals &amp; Access Control
             </h1>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Approve or delete staff accounts and decide pending void requests (paid transactions are immutable)
-            </p>
           </div>
 
           {/* 1. Account Approval */}
@@ -1032,9 +1001,6 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
               <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
                 Outlets &amp; Services
               </h1>
-              <p className="text-xs text-gray-500 mt-0.5">
-                Manage Cafe Lupe outlets and configure default service presets
-              </p>
             </div>
             <button
               type="button"
@@ -1099,9 +1065,6 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
               <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
                 Borrow Money &amp; Cash Reimbursements
               </h1>
-              <p className="text-xs text-gray-500 mt-0.5">
-                Borrowing draws strictly from each outlet&apos;s available cash on hand and syncs immediately to Master Ledger
-              </p>
             </div>
             <div className="px-4 py-2.5 rounded-2xl bg-[#FFE27A] border border-[#1A1A1A]/15 text-xs shrink-0">
               <span className="text-[#1A1A1A]/75 font-semibold mr-2">Cafe Lupe Cash on Hand:</span>
@@ -1116,9 +1079,6 @@ export const AccountantDashboard: React.FC<AccountantDashboardProps> = ({
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-extrabold uppercase tracking-wider text-gray-500">
                 Per-Outlet Cash Breakdown (cash_on_hand)
-              </span>
-              <span className="text-[11px] text-gray-500">
-                Confirmed cash minus active un-reimbursed borrows (click an outlet to select)
               </span>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">

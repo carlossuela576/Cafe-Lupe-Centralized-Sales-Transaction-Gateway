@@ -122,7 +122,7 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
     }, 5000);
   };
 
-  const bookableOutlets = outlets.filter((o) => o.slug !== 'fnb');
+  const bookableOutlets = store.getPermittedBookableOutlets(user);
 
   // Merge active upcoming CalendarEventRecords and future reservation transactions (strictly startMs > nowMs)
   const upcomingReservations: UpcomingReservationRow[] = (() => {
@@ -206,6 +206,7 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
     (t) =>
       !t.isBorrowEntry &&
       (t.paymentArrangement === 'Pay Later' ||
+        t.paymentArrangement === 'Reservation' ||
         t.outletSlug === 'events' ||
         t.outletSlug === 'hostel' ||
         t.employeeId === user.id ||
@@ -224,10 +225,20 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
     const created = store.getTransactionById(newTxId);
     if (!created) return;
 
-    if (arrangement === 'Pay Later' || created.outletSlug === 'events') {
+    if (
+      arrangement === 'Pay Later' ||
+      arrangement === 'Reservation' ||
+      created.outletSlug === 'events'
+    ) {
       showNotice(
         'info',
-        `${created.transactionID} saved as Pending (${created.outletSlug === 'events' ? 'Event Contract' : 'Pay Later'}).`
+        `${created.transactionID} saved as Pending (${
+          created.outletSlug === 'events'
+            ? 'Event Contract'
+            : arrangement === 'Reservation'
+            ? 'Reservation · Full amount due on settlement'
+            : 'Pay Later'
+        }).`
       );
       return;
     }
@@ -271,6 +282,9 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
       calendarID: cancelTarget.calendarID,
       transactionId: cancelTarget.transactionId,
       actorName: user.name,
+      actorId: user.id,
+      actorRole: user.role,
+      actorOutletId: user.outletId,
     });
     const label = cancelTarget.transactionId || cancelTarget.title;
     setCancelTarget(null);
@@ -298,6 +312,9 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
       newDate: rebookDate,
       newStartTime: rebookTime,
       actorName: user.name,
+      actorId: user.id,
+      actorRole: user.role,
+      actorOutletId: user.outletId,
     });
     if (!res.success) {
       setRebookError(res.error || 'Selected time slot is unavailable.');
@@ -356,23 +373,10 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
       {/* TAB 1: CALENDAR */}
       {activeTab === 'calendar' && (
         <div className="space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
-                Reservations &amp; availability
-              </h1>
-              <p className="text-xs text-gray-500 mt-0.5">
-                Schedule, cancel, or re-book across Cafe Lupe outlets and function spaces
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('create')}
-              className="px-4 py-2.5 rounded-xl bg-[#FF5252] hover:bg-[#ff3b3b] text-[#1A1A1A] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
-            >
-              <PlusCircle className="w-4 h-4" />
-              New Pay-Later / Booking
-            </button>
+          <div>
+            <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
+              Reservations &amp; availability
+            </h1>
           </div>
 
           <SpaceAvailabilityBoard compact={true} />
@@ -388,31 +392,27 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
             <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
               Reservations list
             </h1>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Upcoming calendar schedules &amp; Pay-Later / pending reservation transactions
-            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <StatTile
               label="Upcoming scheduled"
               value={upcomingReservations.length}
-              sub="Future reservations (PHT)"
               isHighlight={true}
             />
             <StatTile
               label="Cancelled bookings"
               value={calendarEvents.filter((c) => c.status === 'cancelled').length}
-              sub="Removed from calendar"
             />
             <StatTile
-              label="Pending Pay-Later"
+              label="Pending Pay-Later / Reservations"
               value={
                 reservationTransactions.filter(
-                  (t) => t.transactionStatus === 'pending' && t.paymentArrangement === 'Pay Later'
+                  (t) =>
+                    t.transactionStatus === 'pending' &&
+                    (t.paymentArrangement === 'Pay Later' || t.paymentArrangement === 'Reservation')
                 ).length
               }
-              sub="Awaiting checkout settlement"
             />
           </div>
 
@@ -422,9 +422,6 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
               <div>
                 <div className="text-sm font-bold text-[#1A1A1A]">
                   Calendar reservations ({filteredUpcomingReservations.length})
-                </div>
-                <div className="text-[11px] text-gray-500">
-                  Strictly upcoming reservations · Click any reservation to inspect transaction details
                 </div>
               </div>
 
@@ -660,9 +657,6 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
                 <h1 className="text-2xl font-extrabold tracking-tight text-[#1A1A1A]">
                   Create reservation transaction
                 </h1>
-                <p className="text-xs text-gray-500 mt-0.5">
-                  Select an outlet to create a Full Payment, Down Payment, or Pay Later booking
-                </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {bookableOutlets.map((o) => (
@@ -676,7 +670,7 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
                     <div className="text-xs text-gray-500">{o.description}</div>
                     <div className="pt-2 text-[11px] font-bold text-[#1A1A1A]">
                       {isUpfrontTimedOutlet(o.slug)
-                        ? 'Upfront Full Payment · Timed'
+                        ? 'Full Payment or Reservation · Timed'
                         : o.slug === 'events'
                         ? 'Contract Booking + PDF'
                         : 'Supports Pay Later & Down Payment →'}
@@ -703,7 +697,8 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
       {initialCashDownTx && (
         <InitialDownPaymentCashModal
           transaction={initialCashDownTx}
-          defaultReceiver={user.name.split(' (')[0]}
+          defaultReceiver={user.name}
+          actorId={user.id}
           onConfirmed={(settled) => {
             setInitialCashDownTx(null);
             showNotice(
@@ -723,7 +718,8 @@ export const ReservationsDashboard: React.FC<ReservationsDashboardProps> = ({
       {payBalanceTx && (
         <PayBalanceModal
           transaction={payBalanceTx}
-          defaultReceiver={user.name.split(' (')[0]}
+          defaultReceiver={user.name}
+          actorId={user.id}
           onClose={() => setPayBalanceTx(null)}
           onCashPaid={() => {
             loadData();
